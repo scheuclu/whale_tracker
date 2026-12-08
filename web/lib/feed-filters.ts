@@ -28,6 +28,10 @@ export type TransactionFilters = {
   /** Inclusive bounds on trade date, YYYY-MM-DD. */
   from?: string;
   to?: string;
+  /** Inclusive bounds on filing date, YYYY-MM-DD: what became public when
+   *  (the weekly recap). Not a URL parameter of the feed. */
+  filedFrom?: string;
+  filedTo?: string;
   /** Rows transcribed from scanned paper filings: only them, or none of them. */
   transcribed?: Transcribed;
   /** Visitor's watchlist filter (`?watch=P000197,NVDA`). */

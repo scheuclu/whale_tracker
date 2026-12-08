@@ -113,8 +113,15 @@ const SINCE_13 = [
   "message",
 ] as const;
 
-/** Every alert, newest first. `limit` defaults to 200; pass a large number for all. */
-export async function getAlerts(opts: { kind?: string; limit?: number } = {}): Promise<AlertRow[]> {
+/**
+ * Every alert, newest first. `limit` defaults to 200; pass a large number for
+ * all. `since` / `until` bound the UTC day it was sent (`fired_at`'s first
+ * ten characters, inclusive) — the day the email digest compares too
+ * (`alertDay` in lib/disclosure-window.ts).
+ */
+export async function getAlerts(
+  opts: { kind?: string; limit?: number; since?: string; until?: string } = {}
+): Promise<AlertRow[]> {
   const db = await getDb();
   const cols = alertColumns(db);
   const optional = SINCE_13.map((c) => `${cols.has(c) ? `a.${c}` : "NULL"} AS ${c}`).join(",\n              ");
@@ -128,6 +135,14 @@ export async function getAlerts(opts: { kind?: string; limit?: number } = {}): P
   if (opts.kind) {
     where.push("a.kind = ?");
     params.push(opts.kind);
+  }
+  if (opts.since) {
+    where.push("substr(a.fired_at, 1, 10) >= ?");
+    params.push(opts.since);
+  }
+  if (opts.until) {
+    where.push("substr(a.fired_at, 1, 10) <= ?");
+    params.push(opts.until);
   }
   params.push(opts.limit ?? 200);
 

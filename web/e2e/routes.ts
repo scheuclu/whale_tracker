@@ -40,6 +40,8 @@ export const PAGES: PageCase[] = [
   { path: "/insiders/rothblatt-martine-a-0001106578" },
   { path: "/tickers/BBD" },
   { path: "/alerts" },
+  { path: "/weekly" },
+  { path: "/weekly/2026-W48" },
   { path: "/pipeline" },
   { path: "/scans" },
   { path: "/scans/9116378", noindex: true },
