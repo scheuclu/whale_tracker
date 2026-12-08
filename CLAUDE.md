@@ -37,6 +37,15 @@ interactions should be instrumented with custom events:
   before `<Analytics />` has defined `window.va`, which is every event fired
   while a page starts up. `trackEvent` defines the SDK's queue first. Until it
   did (2026-11-03), production had recorded no `sign_in_complete` at all.
+- Analytics is mounted only through `app/site-analytics.tsx`, whose
+  `beforeSend` (`lib/analytics-filter.ts`) drops the page view and events of
+  a browser that contradicts itself: `Chrome/N` in the UA but another
+  Chromium version in `navigator.userAgentData`, a Firefox/Safari UA with
+  `userAgentData`, desktop Chrome without it, a Windows/macOS UA on another
+  `navigator.platform`, a HeadlessChrome brand, webdriver. From 2026-11-20
+  scrapers that rotate their UA made up nearly all counted views. Rules are
+  contradictions only, never behaviour: "no referrer, one page view, a deep
+  page" is also a reader opening a Telegram or X alert. Nothing is blocked.
 
 ## Non-negotiable: amounts are ranges
 
