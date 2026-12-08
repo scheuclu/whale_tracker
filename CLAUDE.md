@@ -608,11 +608,27 @@ parser stays faithful to the PDF and the UI flags the row rather than
   An unsubscribe link sets `emailAlerts: false` and keeps the follows; only
   "Delete account" removes the blob. Pre-account records read `emailAlerts`
   as true.
-- **Following needs an account.** Signed out, the watchlist reads as empty
-  and a Follow click is stored as a pending follow
+- **Following needs an account, but not an account step.** Signed out, the
+  watchlist reads as empty and a Follow click is stored as a pending follow
   (`fatcat_pending_follow_v1`, 1 h) while the reader signs in, then applied
-  by `account-store.ts`. Email-link preference editing (`manage` tokens) is
-  gone; the one-click unsubscribe link stays token-only, as the law needs.
+  by `account-store.ts`. The "Email me" box on member, stock and insider
+  pages (`app/notify-me.tsx`, hidden when signed in) asks for an address
+  only: `POST /api/auth/email` with `follow` sends a confirmation whose
+  `login` token carries the follow, signed (`lib/notify.ts`, 1 h). Opening
+  it signs in, adds the follow and sets `emailAlerts: true` (a previous
+  unsubscribe included: being emailed is what was asked for and confirmed);
+  `receivesDigest` then sends as for any account. **Double opt-in stays**:
+  no record before the link is opened, and a follow link confirms on a
+  `POST` from the page its `GET` serves (`lib/follow-confirm.ts`), so a mail
+  gateway scanning the link subscribes nobody; a plain sign-in link still
+  confirms on the GET. The email names the follow from the database
+  (`lib/follow-label.ts`), never from the request. **Every emailed link**,
+  sign-in or confirmation, first passes `lib/email-limits.ts`: 3 per
+  address and `EMAIL_LINK_DAILY_LIMIT` (100) in all per UTC day, as keyed
+  hashes in one blob that the dispatch cron prunes; a store it cannot read
+  refuses. Email-link preference editing (`manage` tokens) is gone; the
+  one-click unsubscribe link stays token-only, as the law needs, and still
+  only stops emails.
 - **Read the session in two pages only: `/account` and `/admin`.** Pages are
   CDN-cached by URL, so any other page reading `fcw_session` would serve one
   reader's account to the next. Both are excluded from `PAGE_SOURCE` and keep

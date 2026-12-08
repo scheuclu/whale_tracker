@@ -9,6 +9,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  *   longer minted; still accepted by the unsubscribe link, which old emails carry.
  * - `unsubscribe`: used in RFC 8058 `List-Unsubscribe` headers and footer links.
  * - `login`: the emailed sign-in link, expires in 15 minutes (`lib/auth.ts`).
+ *   May carry `follow` (`member:P000197`, `lib/notify.ts`): the follow the
+ *   "Email me" box asked for, applied when the link is opened.
  * - `session`: the signed-in cookie, expires in 30 days (`lib/auth.ts`).
  *
  * The purpose is inside the signed payload, so a token minted for one purpose
@@ -23,6 +25,8 @@ export interface SubscriptionTokenPayload {
   email: string;
   /** Unix timestamp (seconds) when the token expires; omitted for non-expiring unsubscribe/manage links. */
   exp?: number;
+  /** A login link's follow, `<kind>:<id>` (validated by `decodeFollow` where it is used). */
+  follow?: string;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -55,7 +59,7 @@ function signRaw(payloadB64: string, secret: string): Buffer {
 }
 
 export function signSubscriptionToken(
-  payload: { purpose: TokenPurpose; email: string; exp?: number },
+  payload: { purpose: TokenPurpose; email: string; exp?: number; follow?: string },
   secret: string
 ): string {
   const norm = normalizeEmail(payload.email);
@@ -66,6 +70,7 @@ export function signSubscriptionToken(
     purpose: payload.purpose,
     email: norm,
     ...(payload.exp != null ? { exp: payload.exp } : {}),
+    ...(payload.follow ? { follow: payload.follow } : {}),
   };
   const payloadB64 = Buffer.from(JSON.stringify(full), "utf8").toString("base64url");
   const sigB64 = signRaw(payloadB64, secret).toString("base64url");
@@ -118,5 +123,6 @@ export function verifySubscriptionToken(
     purpose: p.purpose as TokenPurpose,
     email,
     ...(typeof p.exp === "number" ? { exp: p.exp } : {}),
+    ...(typeof p.follow === "string" && p.follow.length <= 64 ? { follow: p.follow } : {}),
   };
 }

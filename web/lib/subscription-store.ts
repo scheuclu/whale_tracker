@@ -290,14 +290,17 @@ async function mutateSubscription(
  * marked verified, and whatever the reader followed on this device before
  * signing in is merged into the account. A new account emails a daily digest
  * of its follows (the sign-in page says so); an existing one keeps its
- * settings, including a previous unsubscribe.
+ * settings, including a previous unsubscribe — unless `turnOnEmails`: the
+ * link confirmed an "Email me" box (`lib/notify.ts`), whose whole request
+ * was to be emailed, so a previous unsubscribe is lifted.
  */
 export async function signInAccount(
   backend: SubscriptionBlobBackend,
   secret: string,
   email: string,
   local: { members?: string[]; tickers?: string[]; insiders?: string[] } = {},
-  now = new Date()
+  now = new Date(),
+  options: { turnOnEmails?: boolean } = {}
 ): Promise<StoredSubscription> {
   const norm = normalizeEmail(email);
   if (!norm) throw new Error("Invalid email");
@@ -317,7 +320,7 @@ export async function signInAccount(
       insiders: cleanInsiderCiks([...(existing?.insiders ?? []), ...(local.insiders ?? [])]),
       clusters: existing?.clusters ?? false,
       weeklyDigest: existing?.weeklyDigest ?? false,
-      emailAlerts: existing?.emailAlerts ?? true,
+      emailAlerts: options.turnOnEmails ? true : (existing?.emailAlerts ?? true),
       lastSentDate: existing?.lastSentDate ?? null,
     }),
     now
