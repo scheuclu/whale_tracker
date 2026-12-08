@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { Geist_Mono, Inter } from "next/font/google";
 import { ThemeProvider } from "next-themes";
-import { Analytics } from "@vercel/analytics/next";
+import { SiteAnalytics } from "./site-analytics";
 import { BrandMark, Wordmark } from "./brand";
 import { HeaderShell } from "./header-shell";
 import { AppleScrollObserver } from "./apple-scroll";
@@ -126,7 +126,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             stale={updatedHours !== null && updatedHours > STALE_AFTER_HOURS}
           />
         </ThemeProvider>
-        <Analytics />
+        <SiteAnalytics />
       </body>
     </html>
   );

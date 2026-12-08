@@ -4,7 +4,8 @@ import { Code, LegalPage, TextLink, type LegalSection } from "../legal";
 
 /**
  * What the site actually collects. Every statement here is checked against
- * the code: `@vercel/analytics` in app/layout.tsx, next-themes' `theme` key,
+ * the code: `@vercel/analytics` in app/site-analytics.tsx (and the
+ * automation check in lib/analytics-filter.ts), next-themes' `theme` key,
  * the portrait loader in next.config.ts, the contact form's stored fields,
  * the CSP in lib/security-headers.ts (which is what makes "no third-party
  * scripts" true), reader sign-in (lib/auth.ts, the cookies it sets, and the
@@ -33,12 +34,18 @@ const SECTIONS: LegalSection[] = [
           operating system, device type and the time. To count a visit once rather than on every click, Vercel
           tells visitors apart with a hash computed from the request, which it discards after 24 hours; we only
           ever see totals. It is not used to identify you or to follow you to other sites. The script is served
-          from this domain, and a content blocker that stops it changes nothing about how the site works.
+          from this domain, and a content blocker that stops it changes nothing about how the site works. Before
+          a page view is sent, the page checks in your browser whether the browser&apos;s description of itself
+          hangs together (for example, whether the version it names is the one it runs), and a browser driven by
+          automation that fails the check sends no page view. The check reads only what your browser tells every
+          site, decides on your device and sends nothing anywhere.
         </p>
         <p>
           <strong>Hosting logs.</strong> The site runs on Vercel. Like any web server, it handles your IP
           address, the address you requested, your browser&apos;s user-agent string and the time, in order to
-          deliver the page and to keep the service secure. Vercel keeps these request logs for a limited time
+          deliver the page and to keep the service secure: its firewall also looks at the technical fingerprint
+          of the encrypted connection to tell automated traffic from browsers, and may show a client it suspects
+          a short browser check. Vercel keeps these request logs for a limited time
           (between one hour and 30 days, depending on the hosting plan); we look at them only to fix errors and
           stop abuse.
         </p>
