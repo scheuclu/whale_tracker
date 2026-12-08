@@ -21,6 +21,12 @@ enough to be worth interrupting for; otherwise it enters as `backfilled`,
 which is history for the dashboard and never announced. That gate is what
 stops a first run — or a long backfill — replaying days of filings into
 Telegram.
+
+History from before the live feed's first day is a separate walk
+(`load_history`): newest day first, so what is loaded is always one
+unbroken span ending where the live record begins, resumable from its own
+state key, stored as history whatever its date, and stopped by a ceiling
+on the database file's size as well as by time.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ import sqlite3
 import statistics
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -53,6 +60,20 @@ STATE_STATUS = "edgar_status"
 STATE_SKIPPED = "edgar_skipped"
 STATE_GAP = "edgar_gap"
 STATE_BACKFILL_THROUGH = "edgar_backfill_through"
+# The oldest day `load_history` has walked to the end; everything from it to
+# the live feed's first day is loaded.
+STATE_HISTORY_FROM = "edgar_history_from"
+
+# A history load runs in its own dispatch job (insider-history.yml, timeout
+# 60 minutes): 45 minutes of walking, measured at ~0.15 s a request on the
+# runner, is about 18,000 requests — 15 to 35 business days of history at
+# the 500 to 1,200 Form 4s a day seen in early December 2026.
+HISTORY_BUDGET_SECONDS = 2700
+# Stop before the committed file grows past this. GitHub refuses a push with
+# a file over 100 MB, and the dashboard reads the file through the contents
+# API, which serves at most 100 MB; a kept filing costs ~2.6 KB and the file
+# grows ~10 MB a month on its own, so the headroom left is the real budget.
+HISTORY_MAX_DB_MB = 65
 
 # History: stored for the dashboard, never announced.
 HISTORY_STATUS = "backfilled"
@@ -382,8 +403,10 @@ def backfill_range(conn: sqlite3.Connection, config: Config, start: date, end: d
     Independent of the feed cursor. Progress is recorded per completed day in
     `edgar_backfill_through`; a run that stops early logs where to resume,
     and a recorded feed gap narrows to the days it did not reach.
-    About 420 filings a day at ~7 requests/second is a minute per day of
-    history, so callers chunk by time budget rather than by day count.
+    A day holds 500 to 1,200 Form 4s (2026-12-03/04) at ~0.15 s a request
+    on the runner, one to three minutes per day of history, so callers chunk
+    by time budget rather than by day count. For history from before the
+    live feed, use `load_history`, which keeps its own progress.
 
     Every filing enters with `status`: history by default, which is what the
     manual command means. None applies the feed's own age gate
@@ -399,60 +422,24 @@ def backfill_range(conn: sqlite3.Connection, config: Config, start: date, end: d
     own_client = client is None
     client = client or EdgarClient(config.edgar_user_agent)
     started = clock()
+
+    def out_of_time() -> bool:
+        return clock() - started > budget_seconds
+
     day = start
     try:
         while day <= end:
-            if clock() - started > budget_seconds:
+            if out_of_time():
                 result.aborted = "budget"
                 break
             if day.weekday() >= 5:
                 day += timedelta(days=1)
                 continue
-            try:
-                rows = edgar.fetch_daily_index(client, day)
-            except (EdgarThrottled, httpx.HTTPError) as exc:
-                result.aborted = _abort_reason(exc)
-                break
-            if rows is None:
-                log.info("no daily index for %s (holiday?)", day)
-                db.set_state(conn, STATE_BACKFILL_THROUGH, day.isoformat())
-                conn.commit()
-                day += timedelta(days=1)
-                continue
-
-            refs = edgar.group_index([r for r in rows if r.form_type == "4"])
-            result.skipped["amendments"] += len({r.accession for r in rows if r.form_type == "4/A"})
-            known = db.known_accessions(conn, [r.accession for r in refs])
-            stopped = False
-            for ref in refs:
-                if limit is not None and result.seen >= limit:
-                    result.aborted = "limit"
-                    stopped = True
-                    break
-                if clock() - started > budget_seconds:
-                    result.aborted = "budget"
-                    stopped = True
-                    break
-                result.seen += 1
-                if ref.accession in known:
-                    continue
-                try:
-                    outcome = process_filing(conn, config, client, ref, source="index",
-                                             status=status, today=today)
-                except (EdgarThrottled, httpx.HTTPError) as exc:
-                    result.aborted = _abort_reason(exc)
-                    stopped = True
-                    break
-                except Exception:
-                    log.exception("insider filing %s failed", ref.accession)
-                    outcome = "error"
-                _tally(result, outcome)
-                conn.commit()
-            if stopped:
+            if not _walk_day(conn, config, client, day, result, status=status, today=today,
+                             out_of_time=out_of_time, limit=limit):
                 break
             db.set_state(conn, STATE_BACKFILL_THROUGH, day.isoformat())
             conn.commit()
-            log.info("backfilled %s: %d Form 4 filing(s) examined", day, len(refs))
             day += timedelta(days=1)
 
         if result.aborted:
@@ -464,6 +451,182 @@ def backfill_range(conn: sqlite3.Connection, config: Config, start: date, end: d
     finally:
         if own_client:
             client.close()
+    return result
+
+
+def _walk_day(conn: sqlite3.Connection, config: Config, client: EdgarClient, day: date,
+              result: SyncResult, *, status: str | None, today: date | None,
+              out_of_time: Callable[[], bool], limit: int | None = None) -> bool:
+    """Examine every Form 4 in one day's index. True when the day was walked
+    to the end (a day with no index counts: weekend or holiday); False when
+    it stopped part-way, with the reason in `result.aborted`. The caller
+    records progress only for a day this returns True for."""
+    try:
+        rows = edgar.fetch_daily_index(client, day)
+    except (EdgarThrottled, httpx.HTTPError) as exc:
+        result.aborted = _abort_reason(exc)
+        return False
+    if rows is None:
+        log.info("no daily index for %s (holiday?)", day)
+        return True
+
+    refs = edgar.group_index([r for r in rows if r.form_type == "4"])
+    result.skipped["amendments"] += len({r.accession for r in rows if r.form_type == "4/A"})
+    known = db.known_accessions(conn, [r.accession for r in refs])
+    for ref in refs:
+        if limit is not None and result.seen >= limit:
+            result.aborted = "limit"
+            return False
+        if out_of_time():
+            result.aborted = "budget"
+            return False
+        result.seen += 1
+        if ref.accession in known:
+            continue
+        try:
+            outcome = process_filing(conn, config, client, ref, source="index",
+                                     status=status, today=today)
+        except (EdgarThrottled, httpx.HTTPError) as exc:
+            result.aborted = _abort_reason(exc)
+            return False
+        except Exception:
+            log.exception("insider filing %s failed", ref.accession)
+            outcome = "error"
+        _tally(result, outcome)
+        conn.commit()
+    log.info("backfilled %s: %d Form 4 filing(s) examined", day, len(refs))
+    return True
+
+
+# --- history from before the live feed ------------------------------------------
+
+
+@dataclass
+class HistoryResult(SyncResult):
+    target: date | None = None       # how far back was asked for
+    newest: date | None = None       # the history's newest day: the live feed's first
+    loaded_from: date | None = None  # the oldest day walked so far; None = nothing yet
+
+    @property
+    def done(self) -> bool:
+        return self.loaded_from is not None and self.target is not None \
+            and self.loaded_from <= self.target
+
+    def summary(self) -> str:
+        text = super().summary()
+        if self.loaded_from is None:
+            return f"{text}; no history loaded yet (target {self.target})"
+        span = f"history loaded {self.loaded_from}..{self.newest}"
+        if self.done:
+            return f"{text}; {span}, complete back to {self.target}"
+        return f"{text}; {span}; {self.target} not reached yet: run again to continue"
+
+
+class HistoryRefused(ValueError):
+    """A history load that could not be kept away from the alert windows."""
+
+
+def history_newest_day(conn: sqlite3.Connection, config: Config, today: date) -> date:
+    """The newest day a history load may walk, inclusive.
+
+    The live feed's first stored day: the history ends where the feed's
+    record begins, and that day itself is walked because a first feed read
+    reaches only part of its oldest day. Never later than the longest
+    cluster window allows (plus the two days EDGAR takes to close an
+    index): a cluster is looked for in a window ending today, so history
+    inside it could complete a convergence and be announced. A filing the
+    history stores is `backfilled` whatever its date; this keeps it out of
+    every cluster too.
+    """
+    windows = [r.window_days or config.insiders.cluster_window_days
+               for r in config.insiders.rules_of_kind("cluster")]
+    window = max([config.insiders.cluster_window_days, *windows])
+    newest = _final_index_day(today) - timedelta(days=window)
+    row = conn.execute(
+        "SELECT MIN(filing_date) FROM insider_filings WHERE source = 'feed'").fetchone()
+    if row and row[0]:
+        newest = min(newest, date.fromisoformat(row[0][:10]))
+    return newest
+
+
+def database_bytes(conn: sqlite3.Connection) -> int:
+    """The database file's size as SQLite lays it out: what git commits."""
+    pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    return pages * conn.execute("PRAGMA page_size").fetchone()[0]
+
+
+def load_history(conn: sqlite3.Connection, config: Config, target: date,
+                 client: EdgarClient | None = None,
+                 budget_seconds: float = HISTORY_BUDGET_SECONDS,
+                 max_db_bytes: int | None = HISTORY_MAX_DB_MB * 1_000_000,
+                 today: date | None = None, clock=time.monotonic) -> HistoryResult:
+    """Walk the daily index back from the live feed's first day to `target`.
+
+    **Newest day first**, so whatever has been loaded is one unbroken span
+    ending where the live record begins: a run that stops early leaves no
+    hole for the dashboard's monthly figures to fall into, and the track
+    record's history start (MIN(filing_date)) is true. Progress is the
+    oldest day walked to the end (`edgar_history_from`); running again with
+    the same or an earlier target continues below it, and a target already
+    reached costs no request. It never touches the feed cursor, the gap or
+    `edgar_backfill_through`, which the gap repair also writes.
+
+    Every filing enters as history (`backfilled`), never `parsed`, and the
+    walk stays out of every cluster window (`history_newest_day`), so
+    nothing it stores can be announced. It stops on its time budget and,
+    before starting a day, once the database file has reached
+    `max_db_bytes`: the file is committed on every run and GitHub refuses
+    a push containing a file over 100 MB.
+    """
+    today = today or date.today()
+    result = HistoryResult(target=target)
+    result.newest = history_newest_day(conn, config, today)
+    stored = db.get_state(conn, STATE_HISTORY_FROM)
+    result.loaded_from = date.fromisoformat(stored) if stored else None
+    if target > result.newest:
+        raise HistoryRefused(
+            f"--from {target} is after {result.newest}, the newest day history may "
+            f"cover (the live feed's first day, or outside the longest cluster window)")
+    if result.done:
+        log.info("insider history already loaded back to %s", result.loaded_from)
+        return result
+    if not config.insiders_configured:
+        log.warning("%s not set; cannot load insider history", edgar.USER_AGENT_ENV)
+        result.aborted = f"skipped: {edgar.USER_AGENT_ENV} not set"
+        return result
+
+    own_client = client is None
+    client = client or EdgarClient(config.edgar_user_agent)
+    started = clock()
+
+    def out_of_time() -> bool:
+        return clock() - started > budget_seconds
+
+    day = (result.loaded_from - timedelta(days=1)) if result.loaded_from else result.newest
+    try:
+        while day >= target:
+            if out_of_time():
+                result.aborted = "budget"
+                break
+            if max_db_bytes is not None and database_bytes(conn) >= max_db_bytes:
+                result.aborted = (f"size ceiling: the database is "
+                                  f"{database_bytes(conn) / 1e6:.1f} MB, the limit "
+                                  f"{max_db_bytes / 1e6:.0f} MB")
+                break
+            if day.weekday() < 5 and not _walk_day(
+                    conn, config, client, day, result, status=HISTORY_STATUS, today=today,
+                    out_of_time=out_of_time):
+                break
+            result.loaded_from = day
+            db.set_state(conn, STATE_HISTORY_FROM, day.isoformat())
+            conn.commit()
+            day -= timedelta(days=1)
+    finally:
+        if own_client:
+            client.close()
+    if result.aborted:
+        log.warning("insider history stopped (%s) with %s still to walk; run again with "
+                    "--from %s to continue", result.aborted, day, target)
     return result
 
 

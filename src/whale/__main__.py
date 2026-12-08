@@ -90,9 +90,17 @@ def main(argv: list[str] | None = None) -> int:
                        help="first day, inclusive")
     p_bfi.add_argument("--to", dest="end", type=date.fromisoformat, metavar="YYYY-MM-DD",
                        help="last day, inclusive (default: yesterday)")
-    p_bfi.add_argument("--budget-seconds", type=float, default=480,
-                       help="stop after this long and say where to resume (default 480)")
+    p_bfi.add_argument("--budget-seconds", type=float, default=None,
+                       help="stop after this long and say where to resume "
+                            "(default 480; 2700 with --history)")
     p_bfi.add_argument("--limit", type=int, help="max filings to examine")
+    p_bfi.add_argument("--history", action="store_true",
+                       help="load history from before the live feed's first day back to --from, "
+                            "newest day first; resumable: run again with the same --from to "
+                            "continue (no --to: the history ends where the feed began)")
+    p_bfi.add_argument("--max-db-mb", type=float, default=None,
+                       help="with --history: stop before the database file passes this many MB "
+                            "(default 65; GitHub refuses files over 100 MB)")
     p_bfi.add_argument("--recompute-late", action="store_true",
                        help="only rebuild the derived late flag, then exit")
     p_bfi.add_argument("--recompute-implausible", action="store_true",
@@ -267,10 +275,31 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.start is None:
                 parser.error("backfill-insiders requires --from YYYY-MM-DD")
+            if args.history:
+                if args.end is not None or args.limit is not None:
+                    parser.error("--history takes no --to or --limit: it walks back from the "
+                                 "live feed's first day to --from")
+                ceiling = insiders.HISTORY_MAX_DB_MB if args.max_db_mb is None else args.max_db_mb
+                try:
+                    history = insiders.load_history(
+                        conn, config, args.start,
+                        budget_seconds=(insiders.HISTORY_BUDGET_SECONDS
+                                        if args.budget_seconds is None else args.budget_seconds),
+                        max_db_bytes=int(ceiling * 1_000_000))
+                except insiders.HistoryRefused as exc:
+                    parser.error(str(exc))
+                print(f"insiders history: {history.summary()}")
+                print(f"database: {insiders.database_bytes(conn) / 1e6:.1f} MB "
+                      f"(ceiling {ceiling:.0f} MB)")
+                failed = (history.aborted or "").startswith(("throttled", "error", "skipped"))
+                return 1 if failed else 0
+            if args.max_db_mb is not None:
+                parser.error("--max-db-mb applies to --history only")
             end = args.end or (date.today() - timedelta(days=1))
-            result = insiders.backfill_range(conn, config, args.start, end,
-                                             budget_seconds=args.budget_seconds,
-                                             limit=args.limit)
+            result = insiders.backfill_range(
+                conn, config, args.start, end,
+                budget_seconds=480 if args.budget_seconds is None else args.budget_seconds,
+                limit=args.limit)
         finally:
             conn.close()
         print(f"insiders backfill: {result.summary()}")
