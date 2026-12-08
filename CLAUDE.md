@@ -770,6 +770,45 @@ parser stays faithful to the PDF and the UI flags the row rather than
   `CHAT_DAILY_LIMIT=3` to reach the limit.
 - `/admin` shows today's totals (messages, tokens vs budget, refusals).
 
+## Contact form (`/contact`, the inbox on `/admin`)
+
+- `/contact` is a **server-action form that must work without JavaScript**:
+  a plain POST whose result the server renders (typed values echoed back on
+  an error). Anyone may send; it reads no session and creates no account.
+  A filled honeypot (`website`) is answered as sent and stores nothing.
+- Messages live in the **existing private Blob store** under `contact/`, one
+  JSON file each: `contact/<ip-hash|anon>/<stamp>_<uuid>.json`
+  (`web/lib/contact-store.ts` behind the `BlobBackend` interface; the
+  `@vercel/blob` adapter is `contact-blob.ts`). Never in
+  `data/trades.sqlite3`, which the dashboard only reads. Every call is
+  `access: "private"`; triage edits are conditional writes on the ETag.
+- **Rate limit: 5 an hour per sender**, counted by listing the sender's own
+  prefix. The sender is an HMAC of the forwarded IP keyed with
+  `ALERTS_SECRET` (`alertsSecret`, prefix `contact-ip:v1:`); the address
+  itself is never stored. **No store or no secret means no form**: the page
+  says "temporarily unavailable" rather than accept a message it would lose,
+  and a store error at submit says the message was not saved.
+- The inbox is a **section of `/admin`** (`app/admin/contact-inbox.tsx`),
+  behind the same `ADMIN_EMAILS` gate (`app/admin/gate.ts`, shared by the
+  page and its actions). Mark handled / Reopen / Delete are server actions
+  (`app/admin/actions.ts`) that each check same-origin
+  (`isSameOriginHeaders`) and the admin session again: a server action is
+  its own POST entry point. The IP hash and blob URLs never reach a browser.
+- **Retention is in code, and `/privacy#contact` quotes it**: a message is
+  deleted `RETENTION_DAYS` (365) after it was handled, by the scan that
+  lists the inbox (nothing in the web app runs on a schedule, so opening
+  `/admin` is what enforces it); Delete removes one at once. Change the
+  constant and the page together.
+- `/contact` is outside `PAGE_SOURCE` like `/account` and `/admin` (a no-JS
+  POST is answered on that URL with one sender's result) and
+  `cache-policy.test.ts` pins it. The one analytics event is
+  `contact_submit` with `outcome` only (`sent`, `invalid`, `rate_limited`,
+  `unavailable`); nothing on the inbox is tracked, which is why its filter
+  is plain links and not the tracked `Segmented`.
+- e2e: `WHALE_TEST_MEMORY_STORE=1` keeps messages in process memory, as it
+  does accounts (`e2e/contact.spec.ts`); each test sends from its own
+  `x-forwarded-for` so a rerun does not find its rate-limit bucket full.
+
 ## Data-viz
 
 Charts are pure CSS/SVG in `web/app/charts.tsx`; no chart library. Colour roles

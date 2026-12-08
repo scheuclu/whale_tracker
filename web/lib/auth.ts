@@ -100,6 +100,25 @@ export function isSameOrigin(req: Request): boolean {
   return req.headers.get("sec-fetch-site") === "same-origin";
 }
 
+/**
+ * The same guard for a server action, which has headers but no `Request`:
+ * the `Origin` must name the host the request was sent to (the proxy's
+ * `x-forwarded-host` first, as Next's own action check reads it), and a
+ * request with no `Origin` must say `Sec-Fetch-Site: same-origin`.
+ */
+export function isSameOriginHeaders(get: (name: string) => string | null): boolean {
+  const origin = get("origin");
+  if (origin) {
+    const host = get("x-forwarded-host")?.split(",")[0]?.trim() || get("host");
+    try {
+      return !!host && new URL(origin).host === host;
+    } catch {
+      return false;
+    }
+  }
+  return get("sec-fetch-site") === "same-origin";
+}
+
 // --- Google ----------------------------------------------------------------
 
 const GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth";

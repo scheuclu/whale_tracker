@@ -63,6 +63,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     // Dated by their own last change, not the data (lib/legal.ts).
     { url: absoluteUrl("/privacy"), lastModified: PRIVACY_UPDATED, changeFrequency: "yearly", priority: 0.2 },
     { url: absoluteUrl("/terms"), lastModified: TERMS_UPDATED, changeFrequency: "yearly", priority: 0.2 },
+    { url: absoluteUrl("/contact"), changeFrequency: "yearly", priority: 0.2 },
     ...members.map((m) => ({
       url: absoluteUrl(memberHref(m.name, m.bioguide_id)),
       lastModified: m.last_filed ?? undefined,

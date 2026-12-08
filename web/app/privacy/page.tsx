@@ -211,12 +211,19 @@ const SECTIONS: LegalSection[] = [
           Messages are kept in private storage that is not publicly accessible, and are read only by the person
           who runs this site, who signs in to a private admin page to do so. No sign-in script loads on any
           page. We use your message to answer it and, if it reports an error in
-          the data, to fix it. We do not add you to any list.
+          the data, to fix it. We do not add you to any list, and sending a message does not create an account.
         </p>
         <p>
-          We keep a message for as long as we need it to deal with your request and keep a record of any
-          correction it led to, and no longer than 12 months after it is handled. You can ask us to delete it
-          sooner at any time.
+          The hash of your IP address is made with a secret key, so it cannot be turned back into the address.
+          It lets us refuse more than five messages an hour from one place and is not shown even on the admin
+          page. If the page-view analytics are running in your browser, they also count that a message was
+          sent or refused; that count carries nothing you typed.
+        </p>
+        <p>
+          We keep a message until we have dealt with your request, and afterwards as a record of any correction
+          it led to, for no longer than 12 months after it is marked as handled: handled messages older than
+          that are deleted, hash included, the next time the inbox is opened. You can ask us to delete yours
+          sooner at any time, and we then delete it for good.
         </p>
       </>
     ),
@@ -318,8 +325,8 @@ export default function PrivacyPage() {
           see only totals, and the host keeps short-lived request logs. If you choose to sign in, we keep your
           email address and what you follow so we can email you about it, until you delete the account. If you
           use the{" "}
-          <TextLink href="/contact">contact form</TextLink>, we keep what you send so we can answer it, then
-          delete it. There are no ad trackers or third-party scripts.
+          <TextLink href="/contact">contact form</TextLink>, we keep what you send so we can answer it, and
+          delete it within 12 months of dealing with it. There are no ad trackers or third-party scripts.
         </>
       }
       sections={SECTIONS}

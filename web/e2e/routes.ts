@@ -51,6 +51,7 @@ export const PAGES: PageCase[] = [
   { path: "/signin", noindex: true },
   { path: "/methodology" },
   { path: "/chat" },
+  { path: "/contact" },
   { path: "/this-page-does-not-exist", status: 404, canonical: null, noindex: true },
 ];
 

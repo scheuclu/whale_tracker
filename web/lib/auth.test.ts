@@ -5,6 +5,7 @@ import {
   googleAuthorizeUrl,
   googleEmailFromIdToken,
   isSameOrigin,
+  isSameOriginHeaders,
   newOAuthState,
   openOAuthState,
   pkceChallenge,
@@ -82,6 +83,20 @@ describe("auth: same-origin guard", () => {
     assert.equal(isSameOrigin(req({ origin: "https://evil.example" })), false);
     assert.equal(isSameOrigin(req({ "sec-fetch-site": "same-origin" })), true);
     assert.equal(isSameOrigin(req({})), false);
+  });
+  it("judges a server action by its headers the same way", () => {
+    const get = (h: Record<string, string>) => (name: string) => h[name] ?? null;
+    const host = "www.fatcatwatch.com";
+    assert.equal(isSameOriginHeaders(get({ origin: "https://www.fatcatwatch.com", host })), true);
+    assert.equal(isSameOriginHeaders(get({ origin: "https://evil.example", host })), false);
+    // Behind the proxy the forwarded host is the one the browser addressed.
+    assert.equal(isSameOriginHeaders(get({ origin: "https://www.fatcatwatch.com", host: "internal:3000", "x-forwarded-host": host })), true);
+    assert.equal(isSameOriginHeaders(get({ origin: "https://internal:3000", host: "internal:3000", "x-forwarded-host": host })), false);
+    assert.equal(isSameOriginHeaders(get({ origin: "null", host })), false);
+    assert.equal(isSameOriginHeaders(get({ origin: "https://www.fatcatwatch.com" })), false, "no host to compare with");
+    assert.equal(isSameOriginHeaders(get({ "sec-fetch-site": "same-origin", host })), true);
+    assert.equal(isSameOriginHeaders(get({ "sec-fetch-site": "cross-site", host })), false);
+    assert.equal(isSameOriginHeaders(get({ host })), false);
   });
 });
 
