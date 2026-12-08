@@ -1,15 +1,29 @@
 import { expect, test, visit } from "./fixtures";
 
-test("the landing page says what the site is and offers alerts", async ({ page }) => {
+test("the landing page leads with the track record and one next step", async ({ page }) => {
   await visit(page, "/");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("See what Congress and insiders are trading.");
-  const cta = page.getByRole("link", { name: "Get free alerts" }).first();
-  await expect(cta).toHaveAttribute("href", "/signin?next=%2Faccount");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Congress trades stocks. See what the stocks did next.");
+  // One primary call to action: the full ranking.
+  await expect(page.getByRole("link", { name: "See the full ranking" })).toHaveAttribute("href", "/rankings");
+  // The glimpse is the live ranking's top rows, in rank order, with both clocks on every row.
+  const glimpse = page.locator("[data-track-glimpse]");
+  await expect(glimpse.getByRole("heading", { name: "Track record" })).toBeVisible();
+  const ranks = await glimpse.locator("[data-track-glimpse-row]").evaluateAll((rows) => rows.map((r) => Number(r.getAttribute("data-track-glimpse-row"))));
+  expect(ranks.length).toBeGreaterThan(0);
+  expect(ranks).toEqual(ranks.map((_, i) => i + 1));
+  for (const label of await glimpse.locator("[data-track-glimpse-row] [role=img]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""))) {
+    expect(label).toMatch(/after the trade .* after disclosure/);
+  }
+  // Its words follow the track-record rules: a stock's move, never anyone's profit.
+  const words = (await glimpse.innerText()).toLowerCase();
+  for (const banned of ["best trader", "returns", "alpha"]) expect(words, banned).not.toContain(banned);
+  // The rest of the site is still one click away: alerts, the feed, the art.
+  await expect(page.getByRole("link", { name: "Get free alerts" }).first()).toHaveAttribute("href", "/signin?next=%2Faccount");
   await expect(page.getByRole("link", { name: "Browse the live feed" })).toHaveAttribute("href", "/feed");
-  // The hero art loads through the image optimizer.
-  const hero = page.getByRole("img", { name: /^Satirical illustration/ });
-  await expect(hero).toBeVisible();
-  await expect.poll(() => hero.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  const art = page.getByRole("img", { name: /^Satirical illustration/ });
+  await art.scrollIntoViewIfNeeded();
+  await expect(art).toBeVisible();
+  await expect.poll(() => art.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
   // Both sources, side by side and apart.
   await expect(page.getByRole("heading", { name: "Congress", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Corporate insiders", exact: true })).toBeVisible();
