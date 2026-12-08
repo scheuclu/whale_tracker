@@ -553,7 +553,8 @@ def _insider_parts(conn, alert) -> dict | None:
            LEFT JOIN insiders i ON i.cik = o.insider_cik
            WHERE o.filing_id = ? ORDER BY o.owner_index""", (filing["id"],)).fetchall()
     rows = conn.execute(
-        "SELECT tx_date, late, price_per_share FROM insider_transactions WHERE filing_id = ? AND action = ?",
+        "SELECT tx_date, late, price_per_share, implausible FROM insider_transactions"
+        " WHERE filing_id = ? AND action = ?",
         (filing["id"], INSIDER_ACTION.get(alert["direction"], ""))).fetchall()
     return {"alert": alert, "filing": filing, "owners": owners, "rows": rows}
 
@@ -589,9 +590,14 @@ def _insider_filing_post(conn, alert, base: str) -> str | None:
     if burst is None:
         return None  # the burst's first alert carries this one
     parts = [p for p in (_insider_parts(conn, a) for a in burst) if p is not None]
-    # A filing whose own rows disagree on the price by 20× is a typo the
-    # stored flag missed (LOOP's $3.2B), not news: it stays on the dashboard.
-    parts = [p for p in parts if not stats.form4_prices_disagree(r["price_per_share"] for r in p["rows"])]
+    # A filing with a row whose price as filed looks mistyped (the stored
+    # `implausible` flag, which now includes LOOP's $203.00 beside $0.2030),
+    # or whose rows disagree on the price by 20× at all, is not news: the
+    # Telegram message and the dashboard note the row, a post has no room
+    # to. The alert's value already leaves a flagged row out.
+    parts = [p for p in parts
+             if not stats.form4_prices_disagree(r["price_per_share"] for r in p["rows"])
+             and not any(r["implausible"] == 1 for r in p["rows"])]
     if not parts:
         return None
     lead = parts[0]["filing"]

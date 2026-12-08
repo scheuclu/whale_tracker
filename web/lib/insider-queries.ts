@@ -24,7 +24,9 @@ import { dense, monthKeys, monthStart } from "./months";
  *   separately still count twice.
  * - A row flagged `implausible` (derived once at ingest by
  *   `stats.form4_is_implausible` — a price cell holding the aggregate
- *   consideration) is shown as filed but worth nothing to any total, exactly
+ *   consideration — and `stats.form4_mistyped_rows` — a price the filing's
+ *   own rows contradict, LOOP's $203.00 beside $0.2030; the page says "price
+ *   as filed looks mistyped") is shown as filed but worth nothing to any total, exactly
  *   as `stats.insider_issuer_stats` treats it: counted as a trade, excluded
  *   from every value. Keep the two in agreement.
  */

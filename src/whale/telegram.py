@@ -468,6 +468,12 @@ def _price(n: float | None) -> str:
     return "—" if n is None else f"${n:,.2f}" if n >= 1 else f"${n:,.4f}"
 
 
+# The note on a row flagged `implausible` (stats.form4_is_implausible, or a
+# price its own filing contradicts, stats.form4_mistyped_rows). The dashboard
+# says the same (web/lib/methodology.ts, MISTYPED_PRICE_NOTE).
+MISTYPED_NOTE = "price as filed looks mistyped; value not counted"
+
+
 def _insider_row(row) -> str:
     """One transaction, with its inputs shown rather than just the product.
 
@@ -483,7 +489,7 @@ def _insider_row(row) -> str:
         # Reproduced, not believed: the figure is shown because it is what
         # was filed, and labelled because it counts toward nothing.
         return (f"{emoji} {esc(shares)} sh @ {esc(_price(row['price_per_share']))}"
-                f" = {esc(usd(row['amount_exact_cents']))} · <i>as filed, implausible</i>")
+                f" = {esc(usd(row['amount_exact_cents']))} · <i>{MISTYPED_NOTE}</i>")
     return (f"{emoji} {esc(shares)} sh @ {esc(_price(row['price_per_share']))}"
             f" = <b>{esc(usd(row['amount_exact_cents']))}</b>")
 
@@ -533,7 +539,7 @@ def format_insider_filing(match, cluster_context: InsiderCluster | None = None,
     if match.value_cents is not None:
         value = usd(match.value_cents)
     elif any(r["implausible"] == 1 for r in match.rows):
-        value = "an implausible as-filed amount"
+        value = "an amount not counted (price as filed looks mistyped)"
     else:
         value = "an unpriced amount"
 

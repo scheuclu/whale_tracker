@@ -5,6 +5,7 @@ import { getInsiderCompanies, getInsiderPerson, type InsiderCompanyRow } from "@
 import { getInsiderTrades } from "@/lib/insider-queries";
 import { getInsiderTrack, type InsiderTrack } from "@/lib/insider-track-queries";
 import { insiderHref, insiderIssuerHref, insiderSlug, shortDate, slugCik, usd } from "@/lib/format";
+import { MISTYPED_PRICE_FOOTNOTE } from "@/lib/methodology";
 import { longDate } from "@/lib/members";
 import { clip, pageMetadata } from "@/lib/seo";
 import { absoluteUrl, plural } from "@/lib/site";
@@ -177,7 +178,7 @@ export default async function InsiderPage(props: Props) {
           className="mb-3 pl-1"
           lead="Open-market buys and sells from Form 4s of $50k or more in one direction. Values are shares × the price as filed; a filer may report a weighted average."
         >
-          <p>A row whose as-filed value is implausible is shown as filed and counted in no total.</p>
+          <p>{MISTYPED_PRICE_FOOTNOTE}</p>
         </Disclosure>
         <InsiderTradeList trades={trades} showIssuer />
       </section>

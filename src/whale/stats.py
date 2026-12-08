@@ -633,14 +633,19 @@ def form4_is_late(tx_date: str | None, filing_date: str | None) -> bool | None:
 # - Price more than 20× the median price in the issuer's *other* stored
 #   filings. Catches the error for an issuer with a history (UUU: $5,134
 #   against a $5.05 median) at a price the absolute floor would miss. Other
-#   filings, not other rows: the mistake is per filing, so a filing's rows
-#   agree with each other. 20× leaves room for a 1:10 reverse split; a
-#   1:20 or larger one would flag the first post-split filing until the
-#   history catches up (`backfill-insiders --recompute-implausible`).
+#   filings, because the aggregate-in-price-cell mistake is per filing, so
+#   its rows agree with each other. 20× leaves room for a 1:10 reverse
+#   split; a 1:20 or larger one would flag the first post-split filing until
+#   the history catches up (`backfill-insiders --recompute-implausible`).
+#   A stock that falls 20× does the same to its earlier filings on a
+#   re-judge: Amass Brands (AMSS) sold at $3.96–$12.07 in May and $0.18 in
+#   December, and a full re-judge on 2026-12-08 would flag the May rows.
+# - A price the filing's own rows contradict: a decimal slip, the other
+#   mistake (LOOP, `form4_mistyped_rows` below). Folded into the same flag.
 #
 # What it cannot catch: an issuer whose only stored rows are mispriced, at a
-# price under $10,000 (or under 1,000 shares) and a value under $5B — there
-# is nothing to compare against.
+# price under $10,000 (or under 1,000 shares) and a value under $5B, with
+# rows that agree with each other — there is nothing to compare against.
 IMPLAUSIBLE_VALUE_CENTS = 5_000_000_000 * 100
 IMPLAUSIBLE_PRICE_USD = 10_000.0
 IMPLAUSIBLE_PRICE_MIN_SHARES = 1_000.0
@@ -676,12 +681,153 @@ def form4_prices_disagree(prices) -> bool:
     filings, on the reasoning that a filing's rows agree with each other.
     Loop Industries (LOOP, filed 2026-11-30) did not: 15,893,835 shares at
     $203.00 beside 596,165 at $0.2030, a decimal slip worth $3.2B of a
-    microcap, and LOOP had no other filing to compare with. Not part of the
-    stored flag yet; the public X feed (xpost.py) uses it to stay quiet about
+    microcap, and LOOP had no other filing to compare with. The stored flag
+    applies it per group of rows (`form4_mistyped_rows`); the public X feed
+    (xpost.py) also applies it to a whole direction, to stay quiet about
     such a filing rather than announce the slip.
     """
     priced = [p for p in prices if p is not None and p > 0]
     return len(priced) >= 2 and max(priced) > IMPLAUSIBLE_PRICE_RATIO * min(priced)
+
+
+# Mistyped prices inside one filing (LOOP, above). Rows of one direction and
+# one security priced more than 20× apart cannot all be right, and the
+# filing alone rarely says which is wrong: LOOP had two rows. Over the whole
+# stored history (8,301 filings, 21,894 rows to 2026-12-07) four filings
+# have rows more than 20× apart at all:
+#
+# - LOOP: one security, both purchases, $203.00 vs $0.2030 — the slip.
+# - SIMPPLE (SPPL): 1 share at $1 beside the aggregate in a price cell,
+#   which the rules above already flag.
+# - Pampa Energy (PAM): ordinary shares at $3.105 beside ADSs at $77.628.
+#   One ADS is 25 shares, so both are right: different securities.
+# - Three Lions (TLAC, a SPAC): bought at $10.00, sold founder shares at
+#   $0.007. Both are right: different transactions in opposite directions.
+#
+# So rows are compared only within (direction, security title), and only
+# rows the rules above believe take part: a row already flagged is no
+# evidence against its neighbours (SPPL's $1 row stays). That leaves LOOP.
+# Real spreads inside one such group stay far below 20×: at most 2.1× for
+# trades on one day, 6× for groups spanning weeks (51 groups span more than
+# 7 days, among them catch-up filings of a falling microcap). Inside a group
+# that disagrees, a row keeps its value only if every yardstick there is
+# agrees with it within the same 20×, and at least one exists:
+#
+# - the ticker's stored closes (`prices`) within a week of the trade —
+#   held only for tickers an alert has named, and split-adjusted, so absent
+#   for most filings and only ever a yardstick, never a value;
+# - the issuer's other stored filings (`issuer_reference_price`);
+# - a strict majority of the group's own rows that agree with each other.
+#
+# Everything else in the group is flagged. With no yardstick — LOOP on the
+# night it was filed: two rows, no history, no closes — every priced row of
+# the group is flagged: an unknown value is never a guess. A later re-judge
+# sees the closes an alert has since fetched, which is how LOOP's $0.2030
+# row (close $0.153 that day) keeps its $121k.
+MISTYPED_PRICE_WINDOW_DAYS = 7
+
+
+def form4_price_group(row) -> tuple[str, str]:
+    """The rows of one filing whose prices must agree: one direction, one
+    security (title compared case- and space-insensitively)."""
+    title = " ".join((row["security_title"] or "").lower().split())
+    return (row["action"] or "", title)
+
+
+def _near(a: float, b: float) -> bool:
+    return max(a, b) <= IMPLAUSIBLE_PRICE_RATIO * min(a, b)
+
+
+def _majority(prices: list[float]) -> set[int] | None:
+    """Indices of the unique largest set of prices within 20× of each
+    other, when it holds a strict majority; None otherwise."""
+    order = sorted(range(len(prices)), key=lambda i: prices[i])
+    best: list[frozenset[int]] = []
+    size = 0
+    hi = 0
+    for lo in range(len(order)):
+        hi = max(hi, lo)
+        while hi + 1 < len(order) and _near(prices[order[lo]], prices[order[hi + 1]]):
+            hi += 1
+        window = frozenset(order[lo:hi + 1])
+        if len(window) > size:
+            best, size = [window], len(window)
+        elif len(window) == size and window not in best:
+            best.append(window)
+    if size * 2 > len(prices) and len(best) == 1:
+        return set(best[0])
+    return None
+
+
+def form4_mistyped_prices(prices, references=()) -> list[bool]:
+    """Per row of one group (one filing, direction and security): whether
+    its price is contradicted and its value must not be counted.
+
+    `references` are outside yardsticks for the price (the ticker's closes
+    near the trade date, the issuer's other filings); None entries are
+    ignored. A group whose prices agree flags nothing. Unpriced rows are
+    never flagged: their value is already unknown.
+    """
+    prices = list(prices)
+    if not form4_prices_disagree(prices):
+        return [False] * len(prices)
+    priced = [i for i, p in enumerate(prices) if p is not None and p > 0]
+    keep = set(priced)
+    sticks = [r for r in references if r is not None and r > 0]
+    for ref in sticks:
+        keep &= {i for i in priced if _near(prices[i], ref)}
+    majority = _majority([prices[i] for i in priced])
+    if majority is not None:
+        keep &= {priced[j] for j in majority}
+    if (not sticks and majority is None) or form4_prices_disagree(prices[i] for i in keep):
+        keep = set()
+    return [i in priced and i not in keep for i in range(len(prices))]
+
+
+def form4_mistyped_rows(rows, references) -> list[bool]:
+    """`form4_mistyped_prices` over one filing's rows (dicts), grouped by
+    direction and security title. A row whose `implausible` is already 1 —
+    flagged by `form4_is_implausible` — takes no part and is returned False.
+    `references(group_rows)` returns the yardsticks for a group; it is
+    called only for a group that disagrees, so the database is not
+    consulted for the ordinary filing."""
+    rows = list(rows)
+    out = [False] * len(rows)
+    groups: dict[tuple[str, str], list[int]] = {}
+    for i, r in enumerate(rows):
+        if r.get("implausible") != 1:
+            groups.setdefault(form4_price_group(r), []).append(i)
+    for idx in groups.values():
+        prices = [rows[i]["price_per_share"] for i in idx]
+        if not form4_prices_disagree(prices):
+            continue
+        verdicts = form4_mistyped_prices(prices, references([rows[i] for i in idx]))
+        for i, bad in zip(idx, verdicts):
+            out[i] = bad
+    return out
+
+
+def form4_price_references(conn: sqlite3.Connection, ticker: str | None, issuer_cik: str | None,
+                           dates, exclude_filing_id: int | None = None) -> list[float | None]:
+    """The yardsticks `form4_mistyped_prices` compares a group with: the
+    median stored close of `ticker` within MISTYPED_PRICE_WINDOW_DAYS of the
+    group's trade dates, and the issuer's other filings' median price."""
+    close = None
+    days = sorted(d for d in dates if d)
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prices'").fetchone()
+    if ticker and days and exists:
+        try:
+            lo = date.fromisoformat(days[0][:10]) - timedelta(days=MISTYPED_PRICE_WINDOW_DAYS)
+            hi = date.fromisoformat(days[-1][:10]) + timedelta(days=MISTYPED_PRICE_WINDOW_DAYS)
+        except ValueError:
+            lo = hi = None
+        if lo is not None:
+            closes = [r[0] for r in conn.execute(
+                "SELECT close FROM prices WHERE ticker = ? AND date BETWEEN ? AND ? AND close > 0",
+                (ticker, lo.isoformat(), hi.isoformat()))]
+            close = statistics.median(closes) if closes else None
+    return [close, issuer_reference_price(conn, issuer_cik, exclude_filing_id)]
 
 
 def issuer_reference_price(conn: sqlite3.Connection, issuer_cik: str | None,

@@ -66,7 +66,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 20
 
 # The alerts table's columns, shared by the fresh-database DDL and the
 # version-13 rebuild so the two cannot drift.
@@ -250,10 +250,12 @@ CREATE TABLE IF NOT EXISTS insider_transactions (
   -- holidays excluded). NULL when the dates contradict each other. Read, never
   -- re-derived, by SQL.
   late INTEGER,
-  -- Derived once at ingest by stats.form4_is_implausible: 1 when the as-filed
-  -- value is beyond belief (a price cell holding the aggregate consideration),
-  -- 0 when judged plausible, NULL when there is no value to judge. The row
-  -- stays as filed; a flagged value is excluded from every total.
+  -- Derived once at ingest by stats.form4_is_implausible and, within the
+  -- filing, stats.form4_mistyped_rows: 1 when the as-filed value is beyond
+  -- belief (a price cell holding the aggregate consideration, or a price its
+  -- own filing contradicts: a decimal slip), 0 when judged plausible, NULL
+  -- when there is no value to judge. The row stays as filed; a flagged value
+  -- is excluded from every total. Re-judged by insiders.recompute_implausible.
   implausible INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_insider_tx_filing ON insider_transactions(filing_id);
@@ -727,6 +729,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if version < 18:
         # Public X posts; empty until the step first runs with x.enabled.
         conn.executescript(_X_POSTS_DDL)
+    if version < 20:
+        # Mistyped prices inside one filing (LOOP's $203.00 beside $0.2030)
+        # are now part of the `implausible` flag. Add the new rule's verdicts
+        # to the stored rows, and only those, so the committed database is
+        # corrected on the pipeline's next run with no manual recompute (see
+        # `recompute_mistyped_prices` for why not the full re-judge).
+        # Numbered past 19, which the Telegram channel's table (#146) takes;
+        # idempotent, so running it on either side of that merge is safe.
+        from . import insiders
+
+        insiders.recompute_mistyped_prices(conn)
     if version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()

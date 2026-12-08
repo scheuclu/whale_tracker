@@ -8,6 +8,7 @@ import {
   type InsiderSectorRow,
 } from "@/lib/insider-queries";
 import { insiderHref, insiderIssuerHref, shortDate, usd } from "@/lib/format";
+import { MISTYPED_PRICE_FOOTNOTE } from "@/lib/methodology";
 import { getInsiderPeople } from "@/lib/insider-people";
 import { GroupedList, ROW_LINK, ValueRow } from "../grouped-list";
 import { Card, DivergingSplit, Empty, MagnitudeBars, SectionTitle, StatTile } from "../charts";
@@ -97,7 +98,7 @@ function ValueNote({ className }: { className?: string }) {
       className={className}
       lead="Values are shares × the price as filed; a filer may report a weighted average."
     >
-      <p>A row whose as-filed value is implausible is shown as filed and counted in no total.</p>
+      <p>{MISTYPED_PRICE_FOOTNOTE}</p>
     </Disclosure>
   );
 }

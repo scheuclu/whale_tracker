@@ -28,7 +28,8 @@ from pathlib import Path
 from .amounts import BRACKETS
 from .db import ALERTS_RECORDED_SINCE, COUNTED_STATUSES, connect
 from .ptr import TICKER_FROM_NAME_NOTE
-from .stats import STOCK_ACT_DEADLINE_DAYS, TRANSCRIBED_METHOD, disclosure_delay_days
+from .stats import (STOCK_ACT_DEADLINE_DAYS, TRANSCRIBED_METHOD, disclosure_delay_days,
+                    form4_price_group, form4_prices_disagree)
 
 # Severity ordering, worst first.
 ERROR, WARN, INFO = "error", "warning", "info"
@@ -1275,33 +1276,66 @@ def check_insider_values(conn, today: date | None = None) -> list[Finding]:
     return out
 
 
+IMPLAUSIBLE_LOOKBACK_DAYS = 7
+
+
 def check_insider_implausible_values(conn, today: date | None = None) -> list[Finding]:
     """Rows whose as-filed value the ingest rule refused to believe.
 
     `check_insider_values` proves the arithmetic; this lists the rows where
-    the arithmetic is right and the inputs are not (a price cell holding the
-    aggregate consideration). They are stored as filed and excluded from
-    every total, so the list is for a human to confirm — or to spot a real
-    block trade the rule should not have caught.
+    the arithmetic is right and the inputs are not: a price cell holding the
+    aggregate consideration, or a price its own filing contradicts (a
+    decimal slip). They are stored as filed and excluded from every total,
+    so the list is for a human to confirm — or to spot a real trade the rule
+    should not have caught. A WARN only for filings first seen in the last
+    week: the stored ones were confirmed when they were new, and listing
+    them every Monday would make the check fire on settled data.
     """
     rows = _rows(conn, f"""
-        SELECT f.accession, f.ticker, t.action, t.shares, t.price_per_share px,
-               t.amount_exact_cents ex
+        SELECT t.filing_id, f.accession, f.ticker, f.first_seen_at, t.action, t.security_title,
+               t.shares, t.price_per_share px, t.amount_exact_cents ex
         FROM insider_transactions t JOIN insider_filings f ON f.id = t.filing_id
         WHERE f.status IN {_counted()} AND t.implausible = 1
         ORDER BY t.amount_exact_cents DESC
     """)
     if not rows:
         return []
+    since = ((today or date.today()) - timedelta(days=IMPLAUSIBLE_LOOKBACK_DAYS)).isoformat()
+    new = [r for r in rows if (r["first_seen_at"] or "")[:10] >= since]
+    filings = len({r["filing_id"] for r in rows})
+    if not new:
+        return [Finding(
+            INFO, "insider_implausible_values",
+            f"{len(rows)} insider row(s) in {filings} filing(s) carry an implausible "
+            f"as-filed value; none new in the last {IMPLAUSIBLE_LOOKBACK_DAYS} days",
+            "Kept as filed and counted in no total.",
+        )]
+    # Which rule caught each row, for the human reading the list: the
+    # filing's own prices disagreeing is the decimal slip, anything else is
+    # beyond belief on its own or against the issuer's other filings.
+    group_prices: dict[tuple, list] = {}
+    marks = ", ".join("?" for _ in {r["filing_id"] for r in new})
+    for t in _rows(conn, f"""SELECT filing_id, action, security_title, price_per_share
+                             FROM insider_transactions WHERE filing_id IN ({marks})""",
+                   tuple({r["filing_id"] for r in new})):
+        group_prices.setdefault((t["filing_id"], *form4_price_group(t)), []).append(t["price_per_share"])
+
+    def why(r) -> str:
+        own = group_prices.get((r["filing_id"], *form4_price_group(r)), [])
+        return "its filing's own prices disagree" if form4_prices_disagree(own) else "beyond belief"
+
     return [Finding(
         WARN, "insider_implausible_values",
-        f"{len(rows)} insider row(s) carry an implausible as-filed value",
+        f"{len(new)} insider row(s) first seen in the last {IMPLAUSIBLE_LOOKBACK_DAYS} days "
+        f"carry an implausible as-filed value",
         "Kept as filed but excluded from every volume figure, cluster total "
-        "and alert value floor (stats.form4_is_implausible). Usually a price "
-        "cell that holds the aggregate consideration. A real trade on this "
-        "list means the thresholds need revisiting.",
+        "and alert value floor (stats.form4_is_implausible, "
+        "stats.form4_mistyped_rows). Usually a price cell that holds the "
+        "aggregate consideration, or a decimal slip its own filing "
+        "contradicts. A real trade on this list means the thresholds need "
+        f"revisiting. {len(rows)} row(s) in {filings} filing(s) are flagged in all.",
         [f"{r['accession']}  {r['ticker'] or '—'}  {r['action']}  "
-         f"{r['shares']:,.0f} × ${r['px']:,.2f} = ${r['ex'] / 100:,.0f}" for r in rows],
+         f"{r['shares']:,.0f} × ${r['px']:,.2f} = ${r['ex'] / 100:,.0f}  ({why(r)})" for r in new],
     )]
 
 

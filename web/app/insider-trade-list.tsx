@@ -1,5 +1,6 @@
 import type { InsiderTradeRow } from "@/lib/insider-queries";
 import { insiderHref, insiderIssuerHref, price, shares, shortDate, usd } from "@/lib/format";
+import { MISTYPED_PRICE_NOTE } from "@/lib/methodology";
 import { ActionBadge, Amount, InsiderDelayTag, PlanTag, RoleTag, SectorTag, StatusNote, TickerChip } from "./ui";
 import { GroupedList, ROW_LINK } from "./grouped-list";
 
@@ -30,9 +31,9 @@ export function InsiderTradeList({ trades, showIssuer }: { trades: InsiderTradeR
                 <StatusNote
                   tone="attention"
                   className="text-[12px] text-ink-2"
-                  title="The price cell appears to hold the aggregate consideration (or is otherwise beyond belief). Shown as filed; excluded from every total, cluster value and alert."
+                  title="The value is beyond belief (often the aggregate consideration typed into the price cell), or the filing's own rows for this security contradict the price by more than 20× (a decimal slip). Shown as filed; excluded from every total, cluster value and alert."
                 >
-                  as filed, implausible
+                  {MISTYPED_PRICE_NOTE}
                 </StatusNote>
               </span>
             ) : (

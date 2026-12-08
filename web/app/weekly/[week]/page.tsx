@@ -252,7 +252,7 @@ function InsiderWeek({ w }: { w: LoadedWeek }) {
             <Quiet className="-mt-4">
               {[
                 t.unpriced ? `${plural(t.unpriced, "row")} filed without a price` : null,
-                t.implausible ? `${plural(t.implausible, "row")} with an implausible as-filed value` : null,
+                t.implausible ? `${plural(t.implausible, "row")} whose price as filed looks mistyped` : null,
               ]
                 .filter(Boolean)
                 .join(" and ")}{" "}

@@ -282,10 +282,10 @@ def store_filing(conn: sqlite3.Connection, header: SecHeader, doc: Form4, ref: F
         # The issuer's price history is the yardstick for an implausible
         # value; this filing's own rows are not part of it.
         reference = stats.issuer_reference_price(conn, doc.issuer_cik, exclude_filing_id=filing_id)
-        db.replace_insider_transactions(
-            conn, filing_id,
-            [_tx_row(t, filing_date, reference) for t in form4.open_market(doc.transactions)],
-        )
+        rows = [_tx_row(t, filing_date, reference) for t in form4.open_market(doc.transactions)]
+        flag_mistyped_prices(conn, rows, ticker=doc.ticker, issuer_cik=doc.issuer_cik,
+                             filing_id=filing_id, filing_date=filing_date)
+        db.replace_insider_transactions(conn, filing_id, rows)
     except Exception:
         conn.rollback()
         raise
@@ -350,6 +350,31 @@ def _tx_row(t: Transaction, filing_date: str, reference_price: float | None = No
 
 def _float(value) -> float | None:
     return None if value is None else float(value)
+
+
+def flag_mistyped_prices(conn: sqlite3.Connection, rows: list[dict], *, ticker: str | None,
+                         issuer_cik: str | None, filing_id: int | None,
+                         filing_date: str | None) -> int:
+    """Fold the within-filing price check into each row's `implausible`.
+
+    `rows` are one filing's transaction dicts (`_tx_row`'s shape). A row
+    whose price the filing's own rows contradict (`stats.form4_mistyped_rows`)
+    is flagged like any implausible value; a row with no value keeps its
+    NULL — it is already counted nowhere. A row already flagged takes no
+    part in the comparison and is never cleared. Returns how many rows it
+    newly flagged.
+    """
+    def references(group: list[dict]) -> list[float | None]:
+        return stats.form4_price_references(
+            conn, ticker, issuer_cik, [r["tx_date"] or filing_date for r in group],
+            exclude_filing_id=filing_id)
+
+    flagged = 0
+    for row, bad in zip(rows, stats.form4_mistyped_rows(rows, references)):
+        if bad and row["amount_exact_cents"] is not None:
+            flagged += row["implausible"] != 1
+            row["implausible"] = 1
+    return flagged
 
 
 def _tally(result: SyncResult, outcome: str) -> None:
@@ -616,20 +641,24 @@ def recompute_implausible(conn: sqlite3.Connection) -> int:
 
     The issuer-relative branch of the rule depends on what else is stored, so
     a flag set at ingest can go stale as an issuer's history fills in; this
-    re-judges every row against the current table. Returns how many rows are
-    now flagged.
+    re-judges every row against the current table, with the same two parts
+    as ingest: `stats.form4_is_implausible` per row, then the filing's own
+    rows (`flag_mistyped_prices`). Its inputs never include the flag itself,
+    so a second run changes nothing. Returns how many rows are now flagged.
     """
     rows = conn.execute(
-        """SELECT t.id, t.filing_id, f.issuer_cik, f.status, t.shares, t.price_per_share,
+        """SELECT t.id, t.filing_id, f.issuer_cik, f.ticker, f.filing_date, f.status,
+                  t.action, t.security_title, t.tx_date, t.shares, t.price_per_share,
                   t.amount_exact_cents
-           FROM insider_transactions t JOIN insider_filings f ON f.id = t.filing_id"""
+           FROM insider_transactions t JOIN insider_filings f ON f.id = t.filing_id
+           ORDER BY t.filing_id, t.id"""
     ).fetchall()
     # Reference prices per (issuer, filing) in memory: one query per row would
     # be thousands of median scans over the same few rows.
     by_issuer: dict[str, list[sqlite3.Row]] = {}
     for r in rows:
         by_issuer.setdefault(r["issuer_cik"], []).append(r)
-    flagged = 0
+    by_filing: dict[int, list[dict]] = {}
     for r in rows:
         others = [
             x["price_per_share"] for x in by_issuer[r["issuer_cik"]]
@@ -639,8 +668,55 @@ def recompute_implausible(conn: sqlite3.Connection) -> int:
         verdict = stats.form4_is_implausible(
             r["shares"], r["price_per_share"], r["amount_exact_cents"],
             statistics.median(others) if others else None)
-        flagged += verdict is True
-        conn.execute("UPDATE insider_transactions SET implausible = ? WHERE id = ?",
-                     (None if verdict is None else int(verdict), r["id"]))
+        row = dict(r)
+        row["implausible"] = None if verdict is None else int(verdict)
+        by_filing.setdefault(r["filing_id"], []).append(row)
+    flagged = 0
+    for filing_id, filing_rows in by_filing.items():
+        _flag_stored_filing(conn, filing_id, filing_rows)
+        for row in filing_rows:
+            flagged += row["implausible"] == 1
+            conn.execute("UPDATE insider_transactions SET implausible = ? WHERE id = ?",
+                         (row["implausible"], row["id"]))
     conn.commit()
     return flagged
+
+
+def recompute_mistyped_prices(conn: sqlite3.Connection) -> int:
+    """Add the within-filing price check to every stored row's flag, and
+    change nothing else. Returns how many rows it newly flagged.
+
+    What the schema-20 migration runs. Not `recompute_implausible`, because
+    re-judging the issuer-relative branch against today's table moves other
+    flags too: on 2026-12-08 it would have flagged five Amass Brands (AMSS)
+    sales at $3.96–$12.07 from May, real trades of a stock that later fell
+    to $0.18, against a median that now includes the December filing. This
+    adds exactly what the new rule finds. Its verdicts never read the flag,
+    so a second run adds nothing.
+    """
+    rows = conn.execute(
+        """SELECT t.id, t.filing_id, f.issuer_cik, f.ticker, f.filing_date,
+                  t.action, t.security_title, t.tx_date, t.price_per_share,
+                  t.amount_exact_cents, t.implausible
+           FROM insider_transactions t JOIN insider_filings f ON f.id = t.filing_id
+           ORDER BY t.filing_id, t.id"""
+    ).fetchall()
+    by_filing: dict[int, list[dict]] = {}
+    for r in rows:
+        by_filing.setdefault(r["filing_id"], []).append(dict(r))
+    added = 0
+    for filing_id, filing_rows in by_filing.items():
+        newly = _flag_stored_filing(conn, filing_id, filing_rows)
+        if newly:
+            for row in filing_rows:
+                conn.execute("UPDATE insider_transactions SET implausible = ? WHERE id = ?",
+                             (row["implausible"], row["id"]))
+            added += newly
+    conn.commit()
+    return added
+
+
+def _flag_stored_filing(conn: sqlite3.Connection, filing_id: int, rows: list[dict]) -> int:
+    first = rows[0]
+    return flag_mistyped_prices(conn, rows, ticker=first["ticker"], issuer_cik=first["issuer_cik"],
+                                filing_id=filing_id, filing_date=first["filing_date"])

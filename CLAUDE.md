@@ -300,6 +300,36 @@ parser stays faithful to the PDF and the UI flags the row rather than
   NULL — an unknown value is never 0. Filers may report a weighted-average
   price; the real range is only in the footnote text kept on the row. Label
   values "shares × reported price", never "disclosed range".
+- **`insider_transactions.implausible` is derived once in Python**, like
+  `late`, and every surface reads it: totals, lists, clusters, alert value
+  floors, the digest, the API, the chat tools, X, the weekly recap. A flagged
+  row is shown as filed with the note "price as filed looks mistyped; value
+  not counted" (`MISTYPED_PRICE_NOTE` in `web/lib/methodology.ts`,
+  `telegram.MISTYPED_NOTE`) and counts as a trade, never as a value. Two
+  rules set it. `stats.form4_is_implausible`, per row: a value above $5B,
+  a price above $10,000 on 1,000+ shares (the aggregate consideration typed
+  into the price cell: SLBT's $10T), or a price 20× the issuer's other
+  filings' median. `stats.form4_mistyped_rows`, within the filing: rows of
+  one direction and one security title priced more than 20× apart cannot all
+  be right (LOOP, 2026-11-30: $203.00 beside $0.2030 on a $0.15 stock, a
+  $3.2B "director buy" sent to Telegram before the rule existed). Rows
+  already flagged take no part. A row keeps its value only if every
+  yardstick there is agrees with it within 20× — the ticker's stored
+  `prices` closes within a week of the trade (a yardstick, never a value),
+  the issuer's other filings, a strict majority of the group's own rows —
+  and at least one exists; with none, every row of the group is flagged,
+  since an unknown value is never a guess. Grouping by direction and title
+  is what leaves real spreads alone (PAM's ordinary shares beside its ADSs,
+  a SPAC buying at $10 and selling founder shares at $0.007); real spreads
+  inside one group reach 6× at most. A filing whose other rows clear a
+  rule's floor alerts on them and lists the flagged row with the note.
+  `backfill-insiders --recompute-implausible` re-judges everything (both
+  rules, against today's table); the schema-20 migration ran only
+  `insiders.recompute_mistyped_prices`, which adds the within-filing verdicts
+  and moves no other flag, because the full re-judge would also have
+  flagged five real AMSS sales from May against a history that now includes
+  the stock at $0.18. The audit WARNs only for flagged rows in filings first
+  seen that week.
 - Ingestion keeps only filings whose open-market `P`/`S` rows reach
   `insiders.min_trade_usd` in one direction, and only those rows. Rejected
   filings are not stored; `sync_state.edgar_cursor` is a per-filing watermark
@@ -487,9 +517,11 @@ parser stays faithful to the PDF and the UI flags the row rather than
   24 hours. Each run posts in `_priority` order — congressional cluster,
   congressional filing, insider cluster, insider buy, insider sale, largest
   first — so a Form 4 night never crowds out a member. An insider filing
-  whose own rows disagree on the price by more than 20×
-  (`stats.form4_prices_disagree`: LOOP's $203.00 beside $0.2030, a $3.2B
-  phantom the stored `implausible` flag missed) is not posted.
+  with a row flagged `implausible` in the alert's direction, or whose rows
+  in that direction disagree on the price by more than 20× at all
+  (`stats.form4_prices_disagree`: LOOP's $203.00 beside $0.2030), is not
+  posted: the Telegram message and the dashboard note the row, a post has
+  no room to.
 - Posts are **written from the stored rows**, not the Telegram text, and
   follow the same rules: summed brackets, `≥floor` for the open-ended top
   bracket, no amount on a transcribed row, insider values "shares × reported

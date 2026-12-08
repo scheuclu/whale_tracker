@@ -155,17 +155,25 @@ def test_ingest_judges_a_filing_against_the_issuers_other_filings(conn):
 
 
 def test_a_filing_is_not_judged_against_its_own_rows(conn):
-    # Every row of a mispriced filing agrees with the others; the filing's
-    # own rows are not the yardstick, so the first filing of an issuer with
-    # moderate prices is simply unjudgeable by the relative branch.
+    # When every row of a mispriced filing agrees with the others, the
+    # relative branch has no yardstick: the first filing of an issuer with
+    # moderate prices is simply unjudgeable.
     fid = _store(conn, "0000000000-26-000020", "0000000003", "NEWCO",
-                 [("S", 500.0, 40.0), ("S", 500.0, 40.0), ("S", 500.0, 40.0), ("S", 20.0, 2_000.0)])
-    assert _flags(conn, fid) == [0, 0, 0, 0]
+                 [("S", 500.0, 2_000.0), ("S", 500.0, 2_000.0), ("S", 20.0, 2_100.0)])
+    assert _flags(conn, fid) == [0, 0, 0]
     # A re-parse of the same filing compares against other filings only, so
     # the verdict is stable.
     again = _store(conn, "0000000000-26-000020", "0000000003", "NEWCO",
-                   [("S", 500.0, 40.0), ("S", 500.0, 40.0), ("S", 500.0, 40.0), ("S", 20.0, 2_000.0)])
-    assert again == fid and _flags(conn, fid) == [0, 0, 0, 0]
+                   [("S", 500.0, 2_000.0), ("S", 500.0, 2_000.0), ("S", 20.0, 2_100.0)])
+    assert again == fid and _flags(conn, fid) == [0, 0, 0]
+
+
+def test_a_row_its_own_filing_contradicts_is_flagged(conn):
+    # Rows that disagree are the other mistake, the decimal slip (LOOP; see
+    # test_mistyped_prices.py): three rows at $40 outvote one at $2,000.
+    fid = _store(conn, "0000000000-26-000021", "0000000003", "NEWCO",
+                 [("S", 500.0, 40.0), ("S", 500.0, 40.0), ("S", 500.0, 40.0), ("S", 20.0, 2_000.0)])
+    assert _flags(conn, fid) == [0, 0, 0, 1]
 
 
 def test_recompute_rejudges_every_row_against_the_current_table(conn):
@@ -254,8 +262,9 @@ def test_an_implausible_value_cannot_clear_an_alert_value_floor(conn):
     match = insider_alerts.match_filing(filing, owners, rows, any_buy)
     assert match is not None and match.value_cents is None
     msg = telegram.format_insider_filing(match)
-    assert "bought <b>an implausible as-filed amount</b>" in msg
-    assert "4,545,306 sh @ $2,272,653.00 = $10329903.3M · <i>as filed, implausible</i>" in msg
+    assert "bought <b>an amount not counted (price as filed looks mistyped)</b>" in msg
+    assert ("4,545,306 sh @ $2,272,653.00 = $10329903.3M · "
+            "<i>price as filed looks mistyped; value not counted</i>") in msg
     assert "<b>$10329903.3M</b>" not in msg
 
 
@@ -264,7 +273,8 @@ def test_audit_lists_the_rows_and_the_arithmetic_check_still_passes(conn):
     found = audit.check_insider_implausible_values(conn)
     assert len(found) == 1 and found[0].severity == audit.WARN
     assert found[0].code == "insider_implausible_values"
-    assert found[0].evidence == ["a-1  SLBT  purchase  4,545,306 × $2,272,653.00 = $10,329,903,316,818"]
+    assert found[0].evidence == [
+        "a-1  SLBT  purchase  4,545,306 × $2,272,653.00 = $10,329,903,316,818  (beyond belief)"]
     # The stored value is unchanged, so shares × price still holds.
     assert audit.check_insider_values(conn) == []
     assert audit.check_insider_implausible_values.__name__ in [c.__name__ for c in audit.CHECKS]

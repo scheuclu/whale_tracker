@@ -142,7 +142,7 @@ export async function TrendsView({ params, nav }: { params: { w?: string; t?: st
       `${usd(r.sell_value)} sold · ${num(r.sells)} trade${r.sells === 1 ? "" : "s"}`,
       `${num(r.filings)} filing${r.filings === 1 ? "" : "s"}` +
         (r.unpriced ? ` · ${num(r.unpriced)} unpriced` : "") +
-        (r.implausible ? ` · ${num(r.implausible)} implausible, in no value` : ""),
+        (r.implausible ? ` · ${num(r.implausible)} price mistyped, in no value` : ""),
     ],
   }));
 
@@ -422,7 +422,7 @@ export async function TrendsView({ params, nav }: { params: { w?: string; t?: st
                   <p>
                   Only filings with open-market trades of $50k or more in one direction
                   are stored, and the series starts where the daily-index history does. A row whose
-                  as-filed value is implausible is counted as a trade and in no value.
+                  price as filed looks mistyped is counted as a trade and in no value.
                   </p>
                 </Disclosure>
                 <DataTable
