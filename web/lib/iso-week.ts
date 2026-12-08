@@ -95,7 +95,7 @@ export function compareWeeks(a: IsoWeek, b: IsoWeek): number {
  * Days after a week's Sunday during which it may still gain a filing.
  * Weeks are counted by the filing date the report carries, and the House
  * Clerk sometimes posts a report a few days after that date: over the 77
- * filings dated 2026-10-18 to 2026-12-04, 69 reached the pipeline within
+ * filings dated 2026-10-18 to 2026-12-04, 68 reached the pipeline within
  * three days, every House filing within four, and only Senate reports
  * held up by the eFD outage of early November took longer (one 14 days).
  * After a week the page calls the week settled, and still says when its
