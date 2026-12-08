@@ -359,5 +359,5 @@ def test_x_settings_are_validated():
 
 
 def test_a_fresh_database_has_the_x_posts_table(conn):
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 18
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION >= 18
     assert conn.execute("SELECT COUNT(*) FROM x_posts").fetchone()[0] == 0

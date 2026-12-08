@@ -14,6 +14,7 @@ import { Disclosure } from "../disclosure";
 import { DataError, PAGE_STACK, PageHeader, PillLinks, Quiet } from "../page-header";
 import { AlertLog, AlertRowCard } from "./alert-row";
 import { OutcomeLine, OutcomeSummarySection } from "./outcomes";
+import { TelegramChannelLink } from "../telegram-channel-link";
 import { pageCard, pageMetadata } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
@@ -86,6 +87,7 @@ export default async function AlertsPage({
         eyebrow="About the data"
         title="Alerts"
         subtitle="Every alert sent to Telegram, newest first, with the message as it went out."
+        aside={<TelegramChannelLink from="alerts" />}
       >
         <Disclosure
           lead="Congressional amounts are disclosed brackets, so a range is shown and any midpoint is an estimate; insider values are shares × the reported price."

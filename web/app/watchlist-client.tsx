@@ -26,6 +26,8 @@ import {
   writeWatchlist,
   type AccountState,
 } from "./account-store";
+import { TelegramChannelLink } from "./telegram-channel-link";
+import { telegramChannelUrl } from "@/lib/telegram-channel";
 
 /** The signed-in account, or `loading` / `signed_out` (see `account-store.ts`). */
 export function useAccount(): AccountState {
@@ -341,6 +343,16 @@ export function GetAlertsPopover({
                 ) : null}
               </>
             )}
+
+            {telegramChannelUrl() ? (
+              // The no-account way in: the public channel mirrors the alert log.
+              <p className="flex items-center justify-between gap-3 px-1 text-[12px] leading-snug text-muted-foreground">
+                <span>Every alert as it goes out, no account needed.</span>
+                <TelegramChannelLink from="alerts_popover" variant="inline" className="shrink-0">
+                  Telegram
+                </TelegramChannelLink>
+              </p>
+            ) : null}
 
             <div className="flex items-center justify-between border-t border-border/60 pt-2.5 text-[12px]">
               {account.status === "signed_in" ? (

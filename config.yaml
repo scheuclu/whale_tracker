@@ -136,6 +136,31 @@ telegram:
   # Preview it any time with `python -m whale digest --dry-run`. Off until
   # you turn it on; the first run after flipping it sends one straight away.
   digest: false
+  #
+  # Public channel: a mirror of the alert log (/alerts) that anyone can join
+  # without an account. After the private chat has had its messages, the
+  # same bot re-sends them to this channel, each with a link to its page on
+  # the dashboard, and records them in `channel_posts` so nothing goes out
+  # twice. It carries congressional filings, congressional clusters, insider
+  # filings and insider clusters, as sent. It never carries the watchlist:
+  # that list is private configuration, so a watched member's filing goes to
+  # the channel as an ordinary filing message (once per filing, and only if
+  # an unwatched member's filing of the same age would have been announced
+  # too). Nor does it carry an unreadable filing's note (it quotes the
+  # pipeline's own error) or the weekly digest.
+  #
+  # To turn on: create a public channel, add the bot (TELEGRAM_BOT_TOKEN) as
+  # an administrator allowed to post messages, and put the channel's
+  # @username here (e.g. "@fatcatwatch"; a t.me link is refused). Preview
+  # with `python -m whale channel-post --preview 10`, the next run's queue
+  # with `--dry-run`. Empty means off.
+  public_channel: ""
+  # Alerts older than this are never sent, so the first run after turning
+  # the channel on posts at most a day's alerts rather than the history.
+  public_max_age_hours: 24
+  # Channel posts per run, paced to Telegram's ~20 a minute per chat; the
+  # rest wait for the next run (within the age limit above).
+  public_max_per_run: 10
 
 dashboard:
   # Public URL of the dashboard (FatCat Watch), e.g. https://www.fatcatwatch.com

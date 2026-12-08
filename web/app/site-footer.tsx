@@ -3,6 +3,8 @@ import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { BrandMark, Wordmark } from "./brand";
 import { LiveRelativeTime } from "./live-relative-time";
+import { TelegramChannelLink } from "./telegram-channel-link";
+import { telegramChannelUrl } from "@/lib/telegram-channel";
 import { StatusNote } from "./ui";
 
 const SOURCES = [
@@ -158,6 +160,14 @@ export function SiteFooter({
                   <span className="block text-[11.5px]">{a.note}</span>
                 </li>
               ))}
+              {telegramChannelUrl() ? (
+                <li className="leading-snug">
+                  <TelegramChannelLink from="footer" variant="inline" className={cn(LINK, "font-medium text-ink-2")}>
+                    Telegram channel
+                  </TelegramChannelLink>
+                  <span className="block text-[11.5px]">every alert as it is sent, no account</span>
+                </li>
+              ) : null}
             </ul>
           </nav>
 
