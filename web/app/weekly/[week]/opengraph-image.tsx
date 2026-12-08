@@ -1,4 +1,4 @@
-import { weekLabel, weekName } from "@/lib/iso-week";
+import { weekLabel } from "@/lib/iso-week";
 import { BUY, CARD_SIZE, SELL, count, noun, renderPageCard, renderPlainCard } from "../../share-card";
 import { loadWeek } from "../load";
 
@@ -24,8 +24,9 @@ export default async function Image({ params }: { params: Promise<{ week: string
   const t = load.recap.totals;
   const open = load.state === "open";
   return renderPageCard({
-    eyebrow: `Weekly recap · ${weekName(load.week)}${open ? " · in progress" : ""}`,
-    title: `Congress trading, ${weekLabel(load.week)}`,
+    eyebrow: `Congress trading · weekly recap · week ${load.week.week}${open ? " · in progress" : ""}`,
+    // The dates alone, so the headline holds one line at the card's largest size.
+    title: weekLabel(load.week),
     subtitle: "What members of Congress disclosed buying and selling, by the day each report was filed.",
     stats: [
       { value: count(t.members), label: noun(t.members, "member") },

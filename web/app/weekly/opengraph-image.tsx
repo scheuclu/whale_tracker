@@ -20,8 +20,8 @@ export default async function Image() {
     if (latest) {
       subtitle = `Latest: ${weekLabel(latest.week)}. Who filed, what they bought and sold, and how long the paperwork took.`;
       stats.push(
-        { value: count(latest.members), label: `${noun(latest.members, "member")} last week` },
-        { value: count(latest.trades), label: `${noun(latest.trades, "trade")} last week` }
+        { value: count(latest.members), label: `${noun(latest.members, "member")}, latest week` },
+        { value: count(latest.trades), label: `${noun(latest.trades, "trade")}, latest week` }
       );
     }
   } catch {
