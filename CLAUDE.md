@@ -550,6 +550,39 @@ parser stays faithful to the PDF and the UI flags the row rather than
   post**: the API refuses a second (403), so only the first keeps its `$`.
   Off by default (`x.enabled`), like the digest.
 
+## Public Telegram channel (`telegram.public_channel`, `channel.py`)
+
+- The no-account way to get alerts: the same bot re-sends the alert log to
+  a public channel. Off unless `telegram.public_channel` names one
+  (`@username` or `-100…` id; a t.me link is a `ConfigError`), and it
+  refuses a channel equal to `TELEGRAM_CHAT_ID`.
+- **A mirror of the alert log, like the X step.** `channel.sync` runs right
+  after `xpost.sync`, after every message step, records each `alerts` row in
+  `channel_posts` (schema 19: posted / failed / rejected / skipped) and never
+  raises into the run. One attempt per send: the first failure (rate limit,
+  bot not an admin, wrong channel, outage) ends the step and the alert is
+  retried next run; a 400 about the message itself (bad HTML, too long) is
+  `rejected` and never resent. Bounded by `public_max_age_hours` (24, which
+  stops a first run replaying history) and `public_max_per_run` (10, paced
+  to Telegram's ~20 a minute per chat). A dry run records nothing.
+- **What it carries:** `filing`, `cluster`, `insider_filing` and
+  `insider_cluster` as sent (`alerts.message`), plus a link to the page
+  (`utm_source=telegram`). **Never the watchlist**: it is the operator's
+  private configuration. A `watchlist` (or `options`) alert posts its filing
+  once, as the routine message (`pipeline.routine_filing_message`, the same
+  function `notify_pending` uses), only when the filing had no `filing`
+  message of its own, and only when an unwatched filing of the same age
+  would have been announced (`channel.announced_routinely`: within
+  `ingest.max_filing_age_days` of `first_seen_at`), since only a watched
+  member bypasses that cutoff. Not carried: an unreadable filing's note
+  (`telegram.is_unparsed_message`; it quotes the pipeline's error), the
+  `late_filing` marker, the weekly digest.
+- The dashboard links to the channel (the /alerts header, the footer, the
+  Alerts popover) only when `NEXT_PUBLIC_TELEGRAM_CHANNEL_URL` is a
+  `https://t.me/<username>` link (`web/lib/telegram-channel.ts`), with the
+  `telegram_channel_click` event. Inlined at build: changing it is a
+  redeploy. It is a plain link, so no CSP or `/privacy` change.
+
 ## Insider alerts
 
 - Alerts fire only from the user's rules in `insiders.alerts`. **No rules means
