@@ -42,7 +42,7 @@ def _member_filing(conn, rows, parse_method="text", filing_date="2026-11-01", do
     for r in rows:
         full.append({"tx_date": "2026-09-24", "notification_date": None, "owner": None,
                      "asset_name": r.get("asset_name", "Some Co - Common Stock"), "ticker": r.get("ticker"),
-                     "asset_type": "ST", "action": r["action"], "amount_min_cents": r.get("lo"),
+                     "asset_type": r.get("asset_type", "ST"), "action": r["action"], "amount_min_cents": r.get("lo"),
                      "amount_max_cents": r.get("hi"), "amount_exact_cents": r.get("exact"),
                      "amount_raw": "", "description": None, "cap_gains_over_200": None,
                      "raw_text": "", "option_kind": None} | ({"tx_date": r["tx_date"]} if "tx_date" in r else {}))
@@ -83,10 +83,60 @@ def test_a_filing_post_sums_each_assets_ranges_and_links_the_member_page(conn):
     ])
     text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
     assert text == (
-        "🏛 Rep. John J. McGuire III (R-VA5) disclosed 4 trades, filed Nov 1:\n"
+        "🏛 Rep. John J. McGuire III (R-VA5) disclosed 4 trades:\n"
         "↘ Sold part of $AVGO · $100k–$250k\n"
         "↗ Bought MU ×3 · $3,003–$45k\n"
+        "Traded Sep 24 · filed Nov 1 (38 days later)\n"
         f"{BASE}/members/john-j-mcguire-iii-m001239?utm_source=x")
+
+
+def test_a_one_asset_filing_is_one_sentence_with_the_range_and_the_delay(conn):
+    fid = _member_filing(conn, [dict(action="sale", ticker="KO", tx_date="2026-10-28",
+                                     lo=1_500_100, hi=5_000_000)], filing_date="2026-11-26")
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
+    assert text == (
+        "🏛 Rep. John J. McGuire III (R-VA5) sold $15k–$50k of $KO\n"
+        "Traded Oct 28 · filed Nov 26 (29 days later)\n"
+        f"{BASE}/members/john-j-mcguire-iii-m001239?utm_source=x")
+    fid = _member_filing(conn, [dict(action="sale_partial", ticker="NVDA", **B1),
+                                dict(action="sale_partial", ticker="NVDA", **B1)], doc="2")
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
+    assert text.startswith("🏛 Rep. John J. McGuire III (R-VA5) sold $2,002–$30k of $NVDA in 2 trades "
+                           "(partial sale)\n")
+
+
+def test_a_filing_with_no_stock_fund_or_option_is_not_for_x(conn):
+    # A Treasury roll, a municipal bond, a private fund: housekeeping on a
+    # public feed, for the reason the cluster finder skips them.
+    for doc, row in enumerate([dict(action="purchase", asset_name="US Treasury Bill", asset_type="GS", **B4),
+                               dict(action="sale", asset_name="Private Fund II, LP", asset_type="HN", **B1),
+                               dict(action="purchase", asset_name="GS Structured Note", asset_type="ST", **B4),
+                               dict(action="purchase", ticker="VFIAX", asset_type="MF", **B1)]):
+        fid = _member_filing(conn, [row], doc=f"9{doc}")
+        assert xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config()) is None
+    # One stock among them is enough, and leads the post even when smaller.
+    fid = _member_filing(conn, [dict(action="purchase", asset_name="US Treasury Bill", asset_type="GS", **B4),
+                                dict(action="purchase", ticker="PG", **B1)], doc="99")
+    lines = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config()).splitlines()
+    assert lines[1:3] == ["↗ Bought $PG · $1,001–$15k", "↗ Bought US Treasury Bill · $100k–$250k"]
+
+
+def test_the_date_line_never_prints_a_contradiction(conn):
+    def when(rows, filed="2026-11-01"):
+        fid = _member_filing(conn, rows, filing_date=filed, doc=f"d{len(conn.execute('SELECT id FROM filings').fetchall())}")
+        return xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config()).splitlines()[-2]
+
+    assert when([dict(action="sale", ticker="PG", tx_date="2026-09-02", **B1),
+                 dict(action="sale", ticker="PG", tx_date="2026-09-24", **B1)]) == (
+        "Traded Sep 2–24 · filed Nov 1 (38–60 days later)")
+    assert when([dict(action="sale", ticker="PG", tx_date="2025-12-30", **B1),
+                 dict(action="sale", ticker="KO", tx_date="2026-10-20", **B1)]) == (
+        "Traded Dec 30, 2025–Oct 20 · filed Nov 1 (12–306 days later)")
+    assert when([dict(action="sale", ticker="PG", tx_date="2026-11-01", **B1)]) == (
+        "Traded Nov 1 · filed Nov 1 (same day)")
+    # A mistyped year puts the trade after its filing: no negative delay, no
+    # nonsensical "traded" date, only what is certain.
+    assert when([dict(action="sale", ticker="PG", tx_date="2026-12-24", **B1)]) == "Filed Nov 1"
 
 
 def test_a_post_carries_one_cashtag_and_no_amount_loses_its_dollar_sign():
@@ -100,7 +150,11 @@ def test_the_open_ended_top_bracket_is_a_floor_never_an_upper_bound(conn):
     fid = _member_filing(conn, [dict(action="purchase", ticker="NVDA", **TOP),
                                 dict(action="purchase", ticker="NVDA", **B1)])
     text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
-    assert "↗ Bought $NVDA ×2 · ≥$50M" in text
+    assert "bought ≥$50M of $NVDA in 2 trades" in text
+    fid = _member_filing(conn, [dict(action="purchase", ticker="NVDA", **TOP),
+                                dict(action="sale", ticker="AAPL", **B1)], doc="2")
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
+    assert "↗ Bought $NVDA · ≥$50M" in text
 
 
 def test_a_long_filing_keeps_the_largest_lines_and_counts_the_rest(conn):
@@ -118,11 +172,15 @@ def test_a_long_filing_keeps_the_largest_lines_and_counts_the_rest(conn):
 
 
 def test_a_transcribed_filing_carries_no_amount(conn):
-    fid = _member_filing(conn, [dict(action="purchase", asset_name="Austin TX BE/R/", **B4)],
+    fid = _member_filing(conn, [dict(action="purchase", ticker="AAPL", **B4),
+                                dict(action="purchase", asset_name="Austin TX BE/R/", asset_type="GS", **B4)],
                          parse_method="vision")
     text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
-    assert "$100k" not in text and "↗ Bought Austin TX BE/R/\n" in text
+    assert "$100k" not in text and "↗ Bought $AAPL\n↗ Bought Austin TX BE/R/\n" in text
     assert "Read from a paper scan" in text
+    fid = _member_filing(conn, [dict(action="purchase", ticker="AAPL", **B4)], parse_method="vision", doc="2")
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
+    assert text.splitlines()[0] == "🏛 Rep. John J. McGuire III (R-VA5) bought $AAPL"
 
 
 def test_a_late_filing_says_how_late_first(conn):
@@ -147,13 +205,20 @@ def test_a_cluster_names_its_members_only_when_it_named_exactly_those_it_counted
     assert "A, B, C, D" not in xpost.compose(conn, extra, _config())
 
 
-def _insider_filing(conn, ticker="ASPE", owners=(("0001", "ARCH Venture Fund X, L.P.", 0, 0, 1, None),)):
+def _insider_filing(conn, ticker="ASPE", owners=(("0001", "ARCH Venture Fund X, L.P.", 0, 0, 1, None),),
+                    accession="acc-1", issuer=("0002124080", "Aspen Neuroscience, Inc."), rows=(),
+                    filing_date="2026-11-02", plan=None):
+    """`rows`: (action, tx_date, price, late) per transaction."""
     cur = conn.execute(
         "INSERT INTO insider_filings (accession, form_type, issuer_cik, issuer_name, ticker, filing_date, "
-        "source, source_url, status, first_seen_at, updated_at) VALUES ('acc-1', '4', '0002124080', "
-        "'Aspen Neuroscience, Inc.', ?, '2026-11-02', 'feed', 'http://sec/acc-1', 'notified', '2026-11-02', '2026-11-02')",
-        (ticker,))
+        "aff_10b5_one, source, source_url, status, first_seen_at, updated_at) VALUES (?, '4', ?, ?, ?, ?, ?, "
+        "'feed', 'http://sec/x', 'notified', '2026-11-02', '2026-11-02')",
+        (accession, issuer[0], issuer[1], ticker, filing_date, plan))
     fid = cur.lastrowid
+    for action, tx_date, price, late in rows:
+        conn.execute("INSERT INTO insider_transactions (filing_id, tx_date, transaction_code, action, shares, "
+                     "price_per_share, late) VALUES (?, ?, ?, ?, 1000, ?, ?)",
+                     (fid, tx_date, "P" if action == "purchase" else "S", action, price, late))
     for i, (cik, name, officer, director, ten, title) in enumerate(owners):
         conn.execute("INSERT OR IGNORE INTO insiders (cik, name, updated_at) VALUES (?, ?, '2026-11-02')", (cik, name))
         conn.execute("INSERT INTO insider_filing_owners (filing_id, insider_cik, owner_index, is_director, "
@@ -170,18 +235,126 @@ def test_an_insider_filing_labels_its_value_as_computed(conn):
     alert = _alert(conn, stats.INSIDER_FILING_KIND, ticker="ASPE", direction="buy", insider_filing_id=fid,
                    volume_min_cents=2_000_000_000, volume_max_cents=2_000_000_000)
     assert xpost.compose(conn, alert, _config()) == (
-        "💼 Insider buy: $ASPE\n"
-        "ARCH Venture Fund X, L.P. (10% owner) +8 joint filers bought $20M of Aspen Neuroscience, Inc. "
-        "(shares × reported price), filed Nov 2.\n"
+        "💼 Insider buy at Aspen Neuroscience, Inc. ($ASPE)\n"
+        "ARCH Venture Fund X, L.P. (10% owner) and 8 joint filers bought $20M (shares × reported price).\n"
+        "Filed Nov 2 on SEC Form 4.\n"
         f"{BASE}/tickers/ASPE?utm_source=x#insiders")
+
+
+def test_an_insider_post_names_the_person_role_and_dates(conn):
+    fid = _insider_filing(conn, ticker="AME", issuer=("0001037868", "AMETEK INC/"),
+                          owners=[("0001", "ZAPICO DAVID A", 1, 1, 0, "CHIEF EXECUTIVE OFFICER")],
+                          rows=[("sale", "2026-11-03", 25.0, 0), ("sale", "2026-11-04", 25.5, 0)],
+                          filing_date="2026-11-05")
+    alert = _alert(conn, stats.INSIDER_FILING_KIND, ticker="AME", direction="sell", insider_filing_id=fid,
+                   volume_min_cents=1_480_000_000, volume_max_cents=1_480_000_000)
+    assert xpost.compose(conn, alert, _config()) == (
+        "💼 Insider sale at AMETEK INC ($AME)\n"
+        "David A Zapico (CEO, Director) sold $14.8M (shares × reported price).\n"
+        "Traded Nov 3–4 · filed Nov 5 on SEC Form 4.\n"
+        f"{BASE}/tickers/AME?utm_source=x#insiders")
+
+
+def test_an_insider_post_says_late_and_10b5_1_as_filed(conn):
+    fid = _insider_filing(conn, owners=[("0001", "Kuan Arthur", 1, 1, 0, "CEO")], plan=1,
+                          rows=[("purchase", "2026-10-27", 10.0, 1)], filing_date="2026-11-02")
+    alert = _alert(conn, stats.INSIDER_FILING_KIND, ticker="ASPE", direction="buy", insider_filing_id=fid,
+                   volume_min_cents=1_000_000, volume_max_cents=1_000_000)
+    assert xpost.compose(conn, alert, _config()).splitlines()[2] == (
+        "Traded Oct 27 under a 10b5-1 plan · filed Nov 2 on SEC Form 4, after its 2-business-day deadline.")
 
 
 def test_an_unpriced_insider_trade_is_never_a_zero(conn):
     fid = _insider_filing(conn, owners=[("0001", "Doe Jane", 1, 1, 0, "CEO")])
     alert = _alert(conn, stats.INSIDER_FILING_KIND, ticker="ASPE", direction="sell", insider_filing_id=fid)
     text = xpost.compose(conn, alert, _config())
-    assert "Doe Jane (CEO, Director) sold shares of Aspen Neuroscience, Inc.; no price was reported" in text
+    assert "Jane Doe (CEO, Director) sold shares; no price was reported." in text
     assert "$0" not in text
+
+
+def test_a_filing_whose_rows_disagree_on_the_price_is_not_posted(conn):
+    # LOOP, 2026-11-30: 15,893,835 shares at $203.00 beside 596,165 at $0.2030.
+    fid = _insider_filing(conn, owners=[("0001", "Geygan Jeffrey", 0, 1, 0, None)],
+                          rows=[("purchase", "2026-10-30", 203.0, 0), ("purchase", "2026-10-30", 0.203, 0)])
+    alert = _alert(conn, stats.INSIDER_FILING_KIND, ticker="ASPE", direction="buy", insider_filing_id=fid,
+                   volume_min_cents=322_656_952_650, volume_max_cents=322_656_952_650)
+    assert xpost.compose(conn, alert, _config()) is None
+    assert stats.form4_prices_disagree([203.0, 0.203]) and not stats.form4_prices_disagree([10.0, 12.5, None])
+    assert not stats.form4_prices_disagree([203.0])
+
+
+def _burst(conn, gaps_minutes=(0, 0)):
+    """Three insider sales of one issuer, logged `gaps_minutes` apart."""
+    alerts, at = [], datetime(2026, 12, 5, 2, 8, 49, tzinfo=timezone.utc)
+    people = [("0001", "Straub Peter", 1, 0, 0, "President, ISS Division"),
+              ("0002", "Silverman David M", 1, 0, 0, "EVP, Human Resources"),
+              ("0003", "Ivas Michael R.", 1, 0, 0, "VP & Corporate Controller")]
+    values = [2_130_000_000, 2_000_000_000, 830_000_000]
+    for i, (person, value) in enumerate(zip(people, values)):
+        if i:
+            at += timedelta(minutes=gaps_minutes[i - 1])
+        fid = _insider_filing(conn, ticker="APH", issuer=("0000820313", "AMPHENOL CORP /DE/"), owners=[person],
+                              accession=f"aph-{i}", rows=[("sale", "2026-12-02", 140.0, 0)],
+                              filing_date="2026-12-03")
+        aid = _alert(conn, stats.INSIDER_FILING_KIND, ticker="APH", direction="sell",
+                     insider_filing_id=fid, volume_min_cents=value, volume_max_cents=value)["id"]
+        conn.execute("UPDATE alerts SET fired_at = ? WHERE id = ?", (at.strftime("%Y-%m-%dT%H:%M:%SZ"), aid))
+        conn.commit()
+        alerts.append(conn.execute("SELECT * FROM alerts WHERE id = ?", (aid,)).fetchone())
+    return alerts
+
+
+def test_one_runs_insider_filings_for_one_issuer_are_one_post(conn):
+    alerts = _burst(conn)
+    assert xpost.compose(conn, alerts[0], _config()) == (
+        "💼 3 insider sales at AMPHENOL CORP ($APH)\n"
+        "Peter Straub (President, ISS Division) · $21.3M\n"
+        "David M Silverman (EVP, Human Resources) · $20M\n"
+        "+ 1 more on the page\n"  # the third line does not fit in 280; the total still counts it
+        "$49.6M in all (shares × reported price).\n"
+        "Traded Dec 2 · filed Dec 3 on SEC Form 4.\n"
+        f"{BASE}/tickers/APH?utm_source=x#insiders")
+    assert xpost.compose(conn, alerts[1], _config()) is None
+    assert xpost.compose(conn, alerts[2], _config()) is None
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    result = xpost.sync(conn, _config(), send=lambda *a: "ok", now=now)
+    assert (result.posted, result.skipped) == (1, 2)
+
+
+def test_a_burst_ends_at_a_ten_minute_gap(conn):
+    alerts = _burst(conn, gaps_minutes=(5, 90))  # a slow run, then the next run
+    first = xpost.compose(conn, alerts[0], _config())
+    assert first.startswith("💼 2 insider sales at AMPHENOL CORP ($APH)\n")
+    assert xpost.compose(conn, alerts[1], _config()) is None
+    assert xpost.compose(conn, alerts[2], _config()).startswith("💼 Insider sale at AMPHENOL CORP ($APH)\n")
+
+
+def test_owner_names_are_turned_only_when_the_order_is_certain():
+    names = ["ZAPICO DAVID A", "Lebsack Dale E Jr.", "BASOLIS ELBERT G JR", "Yetimoglu John", "O'BRIEN SEAN"]
+    assert xpost.person_names(names, [True] * 5) == [
+        "David A Zapico", "Dale E Lebsack Jr.", "Elbert G Basolis Jr", "John Yetimoglu", "Sean O'Brien"]
+    # Two surnames or two given names cannot be told apart: as filed.
+    assert xpost.person_names(["Sagati Aghili Naseem"], [True]) == ["Sagati Aghili Naseem"]
+    assert xpost.person_names(["LOO SEE YUEN"], [True]) == ["Loo See Yuen"]
+    # One list never mixes the two orders.
+    assert xpost.person_names(["Althoff Donald L.", "Fogarty Kevin Michael"], [True, True]) == [
+        "Althoff Donald L.", "Fogarty Kevin Michael"]
+    # Companies, funds, and owners not known to be people stay as filed.
+    assert xpost.person_names(["Docler Holding S.a r.l.", "BROOKFIELD Corp /ON/", "Berkshire Hathaway"],
+                              [True, False, False]) == [
+        "Docler Holding S.a r.l.", "BROOKFIELD Corp", "Berkshire Hathaway"]
+
+
+def test_titles_and_issuers_lose_edgars_shouting_and_tags():
+    assert xpost.officer_title("CHIEF EXECUTIVE OFFICER") == "CEO"
+    assert xpost.officer_title("Co-Chief Executive Officer") == "Co-CEO"
+    assert xpost.officer_title("PRESIDENT AND CEO") == "President and CEO"
+    assert xpost.officer_title("FOUNDER & CEO") == "Founder & CEO"
+    assert xpost.officer_title("EVP, Gen. Counsel & Sec.") == "EVP, Gen. Counsel & Sec."
+    assert xpost.issuer_label("AMPHENOL CORP /DE/") == "AMPHENOL CORP"
+    assert xpost.issuer_label("AMETEK INC/") == "AMETEK INC"
+    assert xpost.issuer_label("Six Flags Entertainment Corporation/NEW") == "Six Flags Entertainment Corporation"
+    assert xpost.issuer_label("JBS N.V.") == "JBS N.V."
 
 
 def test_an_insider_cluster_keyed_on_a_cik_gets_no_cashtag(conn):
@@ -192,6 +365,20 @@ def test_an_insider_cluster_keyed_on_a_cik_gets_no_cashtag(conn):
     assert text == ("🔥 3 insiders at Aspen Neuroscience, Inc. bought within 30 days\n"
                     "$284k in all (shares × reported price).\n"
                     f"{BASE}/insiders?utm_source=x")
+
+
+def test_an_insider_cluster_names_its_insiders_when_the_names_add_up(conn):
+    _insider_filing(conn, ticker="GPRE", owners=[("0001", "Anderson James D", 1, 0, 0, "CFO"),
+                                                 ("0002", "GRASSI CARL J.", 0, 1, 0, None),
+                                                 ("0003", "Havasi Imre", 0, 1, 0, None)])
+    alert = _alert(conn, stats.INSIDER_CLUSTER_KIND, ticker="GPRE", direction="buy", window_days=30, count=3,
+                   participants="Anderson James D, GRASSI CARL J., Havasi Imre",
+                   volume_min_cents=28_171_042, volume_max_cents=28_171_042)
+    assert xpost.compose(conn, alert, _config()).splitlines()[1] == "James D Anderson, Carl J. Grassi, Imre Havasi"
+    # A fund's name holds a comma: the split no longer gives the count.
+    alert = _alert(conn, stats.INSIDER_CLUSTER_KIND, ticker="GPRE", direction="buy", window_days=30, count=2,
+                   participants="ARCH Venture Fund X, L.P., Havasi Imre")
+    assert len(xpost.compose(conn, alert, _config()).splitlines()) == 2
 
 
 def test_a_watched_filing_is_posted_once_as_the_filing(conn):
@@ -341,6 +528,50 @@ def test_posts_per_run_are_capped_and_the_rest_wait(conn):
     assert xpost.sync(conn, _config(max_per_run=2), send=lambda *a: "ok").posted == 1
 
 
+def _insider_buys(conn, values):
+    """One insider buy alert per value, each a different issuer."""
+    out = []
+    for i, value in enumerate(values):
+        fid = _insider_filing(conn, ticker=f"IN{chr(65 + i)}", accession=f"buy-{i}", issuer=(f"00000{i}", f"Co {i}"),
+                              owners=[(f"9{i}", f"Person{i} Alex", 0, 1, 0, None)])
+        out.append(_alert(conn, stats.INSIDER_FILING_KIND, ticker=f"IN{chr(65 + i)}", direction="buy",
+                          insider_filing_id=fid, volume_min_cents=value, volume_max_cents=value))
+    return out
+
+
+def test_a_run_posts_congress_before_form_4_and_the_largest_insider_buy_first(conn):
+    small, large = _insider_buys(conn, [10_000_000, 900_000_000])
+    fid = _member_filing(conn, [dict(action="sale", ticker="PG", **B1)])
+    _alert(conn, stats.FILING_KIND, filing_id=fid)  # logged last, posted first
+    sent = []
+    result = xpost.sync(conn, _config(max_per_run=2), send=lambda creds, text: sent.append(text) or "ok")
+    assert (result.posted, result.left) == (2, 1)
+    assert sent[0].startswith("🏛 ") and "$INB" in sent[1]
+
+
+def test_insider_filings_are_capped_per_rolling_day_and_the_rest_wait(conn):
+    _insider_buys(conn, [100_000_000, 300_000_000, 200_000_000])
+    sent = []
+    send = lambda creds, text: sent.append(text) or "ok"  # noqa: E731
+    result = xpost.sync(conn, _config(max_insider_filings_per_day=2), send=send)
+    assert (result.posted, result.held) == (2, 1)
+    assert ["$INB" in sent[0], "$INC" in sent[1]] == [True, True]
+    # Still held next run: the cap counts the day's posts, not the run's.
+    result = xpost.sync(conn, _config(max_insider_filings_per_day=2), send=send)
+    assert (result.posted, result.held) == (0, 1)
+    # 0 carries no single-insider post at all; clusters and Congress still go.
+    _three_clusters(conn)
+    result = xpost.sync(conn, _config(max_insider_filings_per_day=0), send=send)
+    assert (result.posted, result.held) == (3, 1)
+
+
+def test_a_dry_run_honours_the_insider_cap_and_records_nothing(conn):
+    _insider_buys(conn, [100_000_000, 300_000_000])
+    result = xpost.sync(conn, Config(dashboard_url=BASE, x=XSettings(max_insider_filings_per_day=1)),
+                        dry_run=True, send=lambda *a: pytest.fail("a dry run posted"))
+    assert (len(result.previews), result.held) == (1, 1) and _x_rows(conn) == {}
+
+
 def test_old_alerts_are_not_posted(conn):
     _three_clusters(conn)
     later = datetime.now(timezone.utc) + timedelta(hours=25)
@@ -374,8 +605,13 @@ def test_the_pipeline_step_is_off_by_default_and_never_raises(conn, monkeypatch)
 
 
 def test_x_settings_are_validated():
-    assert _parse_x(None) == XSettings(enabled=False, max_age_hours=24, max_per_run=5)
+    assert _parse_x(None) == XSettings(enabled=False, max_age_hours=24, max_per_run=5,
+                                       max_insider_filings_per_day=4)
     assert _parse_x({"enabled": True, "max_per_run": 3}).max_per_run == 3
+    assert _parse_x({"max_insider_filings_per_day": 0}).max_insider_filings_per_day == 0
+    for bad in (-1, "many", True):
+        with pytest.raises(ConfigError):
+            _parse_x({"max_insider_filings_per_day": bad})
     with pytest.raises(ConfigError):
         _parse_x({"enabeld": True})
     with pytest.raises(ConfigError):

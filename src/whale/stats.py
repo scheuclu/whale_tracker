@@ -668,6 +668,22 @@ def form4_is_implausible(shares: float | None, price_per_share: float | None,
     return False
 
 
+def form4_prices_disagree(prices) -> bool:
+    """Whether one filing's own rows are priced more than
+    IMPLAUSIBLE_PRICE_RATIO apart.
+
+    `form4_is_implausible` compares a filing with the issuer's *other*
+    filings, on the reasoning that a filing's rows agree with each other.
+    Loop Industries (LOOP, filed 2026-11-30) did not: 15,893,835 shares at
+    $203.00 beside 596,165 at $0.2030, a decimal slip worth $3.2B of a
+    microcap, and LOOP had no other filing to compare with. Not part of the
+    stored flag yet; the public X feed (xpost.py) uses it to stay quiet about
+    such a filing rather than announce the slip.
+    """
+    priced = [p for p in prices if p is not None and p > 0]
+    return len(priced) >= 2 and max(priced) > IMPLAUSIBLE_PRICE_RATIO * min(priced)
+
+
 def issuer_reference_price(conn: sqlite3.Connection, issuer_cik: str | None,
                            exclude_filing_id: int | None = None) -> float | None:
     """Median price per share across the issuer's other counted filings.

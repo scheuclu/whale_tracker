@@ -107,19 +107,32 @@ watchlist:
     every_trade: true
 
 x:
-  # Public posts on X (@fatcatwatching) mirroring the alert log: each
-  # congressional filing, cluster, insider filing and insider cluster that
-  # went to Telegram becomes one short post linking to the dashboard (amounts
-  # as disclosed ranges, insider values as shares × reported price). The four
-  # OAuth 1.0a secrets (X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN,
+  # Public posts on X (@fatcatwatching) from the alert log: each cluster, each
+  # congressional filing that holds a stock, fund or option, and the day's
+  # largest insider filings become short posts linking to the dashboard
+  # (amounts as disclosed ranges, insider values as shares × reported price,
+  # trade date against filing date). A Treasury roll or a private fund is not
+  # posted; one run's insider filings for one issuer are one post. Each run
+  # posts Congress first, then insider clusters, insider buys, insider sales.
+  # The four OAuth 1.0a secrets (X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN,
   # X_ACCESS_TOKEN_SECRET) stay in the environment. Preview the wording with
   # `whale x-post --preview 10`, the next run's queue with `--dry-run`.
+  #
+  # X bills the API per post: $0.20 for a post with a link (2026-11-03).
+  # Replayed over Nov 23 – Dec 7 these settings made 70 posts in two weeks
+  # (13 congressional filings, 19 insider clusters, 38 insider filings);
+  # posting every alert would have been 155.
   enabled: true
   # Alerts older than this are old news and are never posted, which also
   # keeps the first run after enabling from replaying the history.
   max_age_hours: 24
   # Posts per run: a burst of alerts is spread over the next runs.
   max_per_run: 5
+  # Single-insider Form 4 posts in any 24 hours, largest first and buys
+  # before sales. They are ~80% of the alert log (~9 a business day); posting
+  # all of them would make the account a Form 4 feed with a Congress tracker
+  # attached. The rest stay on the dashboard. 0 posts none.
+  max_insider_filings_per_day: 4
 
 telegram:
   # The bot token and chat id are secrets and stay in the environment; this

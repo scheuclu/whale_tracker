@@ -462,17 +462,47 @@ parser stays faithful to the PDF and the UI flags the row rather than
   pair expires in 2 h and its refresh token rotates on every use, which a
   scheduled job cannot persist. Secrets `X_API_KEY`, `X_API_SECRET`,
   `X_ACCESS_TOKEN`, `X_ACCESS_TOKEN_SECRET` in sops and GitHub Actions.
-- **A mirror of the alert log, not a delivery path.** `xpost.sync` runs after
-  every message step and posts `alerts` rows it has not handled, recording
-  each in `x_posts` (schema 18): posted, failed (tried again next run), or
-  skipped (not a kind the feed carries). Telegram never waits on it and it
-  never raises into the run. A dry run composes the posts and records nothing.
+- **An edited view of the alert log, not a delivery path.** `xpost.sync`
+  runs after every message step and posts `alerts` rows it has not handled,
+  recording each in `x_posts` (schema 18): posted, failed (tried again next
+  run), rejected, or skipped (not for the feed). Telegram never waits on it
+  and it never raises into the run. A dry run composes the posts and records
+  nothing.
+- **What it carries** (decided 2026-12-08, when every alert would have been
+  ~11 posts a day, 3/4 of them single Form 4s): a congressional filing only
+  if it holds a row with a ticker whose type is in
+  `alerts.cluster_asset_types` (a T-bill roll or private fund is
+  housekeeping, as for clusters); one run's insider filings for one issuer
+  and direction as one post (`BURST_GAP`, 10 min, carried by the first);
+  at most `x.max_insider_filings_per_day` (4) single-insider posts in any
+  24 hours. Each run posts in `_priority` order — congressional cluster,
+  congressional filing, insider cluster, insider buy, insider sale, largest
+  first — so a Form 4 night never crowds out a member. An insider filing
+  whose own rows disagree on the price by more than 20×
+  (`stats.form4_prices_disagree`: LOOP's $203.00 beside $0.2030, a $3.2B
+  phantom the stored `implausible` flag missed) is not posted.
 - Posts are **written from the stored rows**, not the Telegram text, and
   follow the same rules: summed brackets, `≥floor` for the open-ended top
   bracket, no amount on a transcribed row, insider values "shares × reported
   price", an unpriced trade never $0, direction in words, links to the
-  dashboard with `utm_source=x`. A post must fit X's weighted 280 (links 23,
-  wide characters 2): the largest lines are kept and the rest counted.
+  dashboard with `utm_source=x`. Each says when the trades were made against
+  the filing date (`Traded Nov 3 · filed Dec 2 (29 days later)`); a date
+  that contradicts the filing date drops the line to "Filed Dec 2", never a
+  negative delay. A post must fit X's weighted 280 (links 23, wide characters
+  2): the largest lines are kept and the rest counted.
+- Insider names: EDGAR files people surname first and in capitals. A
+  person's name (an officer or director) is turned to first-last only in
+  the unambiguous shapes (`Zapico David A`, `Yetimoglu John`, with Jr./III);
+  `Sagati Aghili Naseem` cannot be told from `Fogarty Kevin Michael` and
+  stays as filed, and one list never mixes the orders. Companies and funds
+  stay as filed less EDGAR's `/DE/`-style tags; issuer case stays as filed
+  (AMETEK, NVIDIA style themselves).
+- No hashtags and no @-mentions: X's automation rules forbid unsolicited
+  automated mentions, and tagging a member on each trade reads as an
+  accusation. The card X shows is the linked page's share card; robots.txt
+  gives `Twitterbot` its own group (`CARD_FETCHERS` in `web/app/robots.ts`)
+  because the `*` group's `/members/*?` would hide the card of every
+  member-page link, all of which carry `?utm_source=x`.
 - A watched member's filing and an option trade are logged per trade; the
   first such alert of a filing posts the filing once (unless the filing had
   its own `filing` message) and the rest, replays included, are skipped. A
