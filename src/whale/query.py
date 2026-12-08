@@ -142,6 +142,7 @@ def pipeline_status(config: Config) -> None:
         print(f"  open-market trades: {itot['tx']} · issuers: {itot['issuers']}")
         for key, label in (("edgar_status", "EDGAR"), ("edgar_cursor", "cursor"),
                            ("edgar_gap", "gap"), ("edgar_backfill_through", "backfilled through"),
+                           ("edgar_history_from", "pre-feed history loaded back to"),
                            ("edgar_skipped", "skipped")):
             value = db.get_state(conn, key)
             if value:

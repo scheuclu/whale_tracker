@@ -336,6 +336,26 @@ parser stays faithful to the PDF and the UI flags the row rather than
   written oldest → newest, so an aborted run loses nothing and re-fetches
   nothing. Do not "fix" a stuck run by resetting the cursor — run
   `backfill-insiders` for the range instead.
+- **History from before the live feed** (first feed day 2026-09-10) is
+  `insiders.load_history`: `backfill-insiders --history --from D`, or the
+  dispatch-only `insider-history.yml` (45 minutes a run, same concurrency
+  group as the poll, dispatch again with the same day to continue). It walks
+  **newest day first** from the feed's first day, so what is loaded is one
+  unbroken span ending where the live record begins (no hole for monthly
+  figures, and `MIN(filing_date)` is the track record's true history start);
+  its progress is `edgar_history_from`, never `edgar_backfill_through`, which
+  the gap repair writes. Everything it stores is `backfilled` whatever its
+  date, and it never walks inside a cluster window
+  (`history_newest_day`), so none of it can be announced.
+- **Size is the binding limit on history.** The database is committed on every
+  poll run; GitHub refuses a push containing a file over 100 MB, and the
+  dashboard's contents-API read serves at most 100 MB. Past that, every run's
+  commit fails *after* its Telegram messages went out, so the next run
+  re-sends them. A kept filing costs ~2.6 KB (footnote text is half of it),
+  a month of history 5–9 MB (Oct / Nov 2026 measured), and the file grew from
+  23 MB to 37 MB between 2026-11-01 and 2026-12-07 on its own. `load_history`
+  stops before a day once the file reaches `--max-db-mb` (default 65): raise
+  it only together with a plan for the growth.
 - The feed caps at 2000 entries (~2 business days); the daily `form.idx` is the
   gap-free source. SEC allows 10 req/s and requires a contact e-mail in the
   User-Agent (`EDGAR_USER_AGENT`); undeclared clients get an HTML refusal page,
@@ -491,8 +511,12 @@ parser stays faithful to the PDF and the UI flags the row rather than
   population-free). Insider rows are excluded only for no ticker or dates as
   filed (`stats.insider_track_row_exclusion`). Never rows in the
   congressional tables, never one ranking. Manual fill:
-  `whale track-record --insiders`. The stored Form 4 history starts
-  2026-09-10, so ranks appear only once 90-trading-day horizons mature.
+  `whale track-record --insiders`. The live Form 4 record starts 2026-09-10;
+  ranks at the default 90-day horizon need decisions older than ~130
+  calendar days, so until they mature they come only from history loaded by
+  `insider-history.yml` (see *SEC Form 4*). After a load, the poll runs'
+  track step fetches a series for every insider ticker again (~2,100, 0.5 s
+  each, 240 s a run) before the new decisions are scored.
 
 ## Public X posts (`x`, `xpost.py`)
 
@@ -557,6 +581,39 @@ parser stays faithful to the PDF and the UI flags the row rather than
   content (400/403) is `rejected` and never sent again. **One cashtag per
   post**: the API refuses a second (403), so only the first keeps its `$`.
   Off by default (`x.enabled`), like the digest.
+
+## Public Telegram channel (`telegram.public_channel`, `channel.py`)
+
+- The no-account way to get alerts: the same bot re-sends the alert log to
+  a public channel. Off unless `telegram.public_channel` names one
+  (`@username` or `-100…` id; a t.me link is a `ConfigError`), and it
+  refuses a channel equal to `TELEGRAM_CHAT_ID`.
+- **A mirror of the alert log, like the X step.** `channel.sync` runs right
+  after `xpost.sync`, after every message step, records each `alerts` row in
+  `channel_posts` (schema 19: posted / failed / rejected / skipped) and never
+  raises into the run. One attempt per send: the first failure (rate limit,
+  bot not an admin, wrong channel, outage) ends the step and the alert is
+  retried next run; a 400 about the message itself (bad HTML, too long) is
+  `rejected` and never resent. Bounded by `public_max_age_hours` (24, which
+  stops a first run replaying history) and `public_max_per_run` (10, paced
+  to Telegram's ~20 a minute per chat). A dry run records nothing.
+- **What it carries:** `filing`, `cluster`, `insider_filing` and
+  `insider_cluster` as sent (`alerts.message`), plus a link to the page
+  (`utm_source=telegram`). **Never the watchlist**: it is the operator's
+  private configuration. A `watchlist` (or `options`) alert posts its filing
+  once, as the routine message (`pipeline.routine_filing_message`, the same
+  function `notify_pending` uses), only when the filing had no `filing`
+  message of its own, and only when an unwatched filing of the same age
+  would have been announced (`channel.announced_routinely`: within
+  `ingest.max_filing_age_days` of `first_seen_at`), since only a watched
+  member bypasses that cutoff. Not carried: an unreadable filing's note
+  (`telegram.is_unparsed_message`; it quotes the pipeline's error), the
+  `late_filing` marker, the weekly digest.
+- The dashboard links to the channel (the /alerts header, the footer, the
+  Alerts popover) only when `NEXT_PUBLIC_TELEGRAM_CHANNEL_URL` is a
+  `https://t.me/<username>` link (`web/lib/telegram-channel.ts`), with the
+  `telegram_channel_click` event. Inlined at build: changing it is a
+  redeploy. It is a plain link, so no CSP or `/privacy` change.
 
 ## Insider alerts
 
@@ -683,11 +740,46 @@ parser stays faithful to the PDF and the UI flags the row rather than
   An unsubscribe link sets `emailAlerts: false` and keeps the follows; only
   "Delete account" removes the blob. Pre-account records read `emailAlerts`
   as true.
-- **Following needs an account.** Signed out, the watchlist reads as empty
-  and a Follow click is stored as a pending follow
+- **Following needs an account, but not an account step.** Signed out, the
+  watchlist reads as empty and a Follow click is stored as a pending follow
   (`fatcat_pending_follow_v1`, 1 h) while the reader signs in, then applied
-  by `account-store.ts`. Email-link preference editing (`manage` tokens) is
-  gone; the one-click unsubscribe link stays token-only, as the law needs.
+  by `account-store.ts`. The "Email me" box on member, stock and insider
+  pages (`app/notify-me.tsx`, hidden when signed in) asks for an address
+  only: `POST /api/auth/email` with `follow` sends a confirmation whose
+  `login` token carries the follow, signed (`lib/notify.ts`, 1 h). Opening
+  it signs in, adds the follow and sets `emailAlerts: true` (a previous
+  unsubscribe included: being emailed is what was asked for and confirmed);
+  `receivesDigest` then sends as for any account. **Double opt-in stays**:
+  no record before the link is opened, and a follow link confirms on a
+  `POST` from the page its `GET` serves (`lib/follow-confirm.ts`), so a mail
+  gateway scanning the link subscribes nobody; a plain sign-in link still
+  confirms on the GET. The email names the follow from the database
+  (`lib/follow-label.ts`), never from the request. **Every emailed link**,
+  sign-in or confirmation, first passes `lib/email-limits.ts`: 3 per
+  address and `EMAIL_LINK_DAILY_LIMIT` (100) in all per UTC day, as keyed
+  hashes in one blob that the dispatch cron prunes; a store it cannot read
+  refuses. Email-link preference editing (`manage` tokens) is gone; the
+  one-click unsubscribe link stays token-only, as the law needs, and still
+  only stops emails.
+- **The record says how it came to be.** `origin` (`google` / `email` /
+  `notify_me` with its follow, and when) is written once, by
+  `signInAccount` when it creates the record; `notifyMeLater` marks an
+  existing account's first box confirmation, once, and is never set on an
+  account the box created. No later write may change either, and
+  `parseStoredSubscription` must keep parsing them, since every write starts
+  from a parsed record. Records from before 2026-12-08 have neither and read
+  as unknown. `/admin` shows it per account, a "Via Email me" tile (and how
+  many of those `receivesDigest`) and a column in the weekly signups.
+- **Measuring the box** (Web Analytics custom events): `notify_me_submit
+  {kind, id, outcome}` in the browser; `notify_me_link_opened {kind,
+  valid}` and `notify_me_confirmed {kind, account: new|existing}` sent by
+  the server from the confirm POST (`lib/analytics-server.ts`), because the
+  confirm page lives for a moment only and scanners make only the GET.
+  Server events go out on the production deployment only, to the request's
+  own origin, with the user-agent and forwarded IP and never the cookie
+  header (the SDK forwards it unless given headers). The landing's
+  `sign_in_complete {via: "notify_me", kind}` is the browser's view of the
+  same moment; e2e checks the browser events reach the SDK queue.
 - **Read the session in two pages only: `/account` and `/admin`.** Pages are
   CDN-cached by URL, so any other page reading `fcw_session` would serve one
   reader's account to the next. Both are excluded from `PAGE_SOURCE` and keep

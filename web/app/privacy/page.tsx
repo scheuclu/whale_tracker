@@ -9,8 +9,10 @@ import { Code, LegalPage, TextLink, type LegalSection } from "../legal";
  * the portrait loader in next.config.ts, the contact form's stored fields,
  * the CSP in lib/security-headers.ts (which is what makes "no third-party
  * scripts" true), reader sign-in (lib/auth.ts, the cookies it sets, and the
- * account record in lib/subscription-store.ts), the on-device watchlist
- * (app/account-store.ts) and the digest email (lib/email-digest.ts, Resend).
+ * account record in lib/subscription-store.ts), the "Email me" box
+ * (app/notify-me.tsx, lib/notify.ts) and the emailed-link limits
+ * (lib/email-limits.ts), the on-device watchlist (app/account-store.ts) and
+ * the digest email (lib/email-digest.ts, Resend).
  * Change this page in the same PR as any change to those.
  */
 
@@ -54,8 +56,8 @@ const SECTIONS: LegalSection[] = [
           browser&apos;s local storage under the key <Code>theme</Code>. It never leaves your device.
         </p>
         <p>
-          <strong>Your follows.</strong> Following members and tickers needs an account (below). While you are
-          signed in, your browser keeps a copy of what you follow in its local storage
+          <strong>Your follows.</strong> Following members, tickers and insiders needs an account (below). While
+          you are signed in, your browser keeps a copy of what you follow in its local storage
           (<Code>fatcat_watchlist_v1</Code>) so pages can show it at once; signing out clears it.
         </p>
       </>
@@ -68,19 +70,33 @@ const SECTIONS: LegalSection[] = [
       <>
         <p>
           Signing in is optional; everything on the site can be read without it. You need it only to follow
-          members and tickers: your follows are kept on your account, on every device, and we can email you
-          about them. There is no password: you sign in with Google, or with a
-          link we email you that expires after 15 minutes.
+          members, tickers and insiders: your follows are kept on your account, on every device, and we can
+          email you about them. There is no password: you sign in with Google, or with a link we email you that
+          expires after 15 minutes.
+        </p>
+        <p>
+          <strong>&ldquo;Email me&rdquo; on a page.</strong> The box on a member&apos;s, stock&apos;s or
+          insider&apos;s page asks only for your address. We email it a link to confirm, which works for an
+          hour. Opening it creates your account (or signs you in to it) with that follow, and switches the daily
+          digest on, even if you had unsubscribed before, since that is what you asked for. Nothing about the
+          address is stored, and nothing more is sent, unless the link is opened. The confirmation page lasts only
+          a moment, so our server counts its two steps (the link opened, the follow confirmed) in the page-view
+          counts above itself: with the kind of page (member, stock or insider) and whether the account is new,
+          plus the browser and approximate location a page view records, and never your address.
         </p>
         <p>For an account we store, in private storage that is not publicly accessible:</p>
         <ul>
           <li>your email address (the account is keyed by a one-way hash of it);</li>
-          <li>the members and tickers you follow;</li>
+          <li>the members, tickers and insiders you follow;</li>
           <li>
             your email settings: whether you get the daily digest, cluster alerts and the weekly roundup, and
             the date of the last digest we sent;
           </li>
           <li>when the account was created and last changed;</li>
+          <li>
+            how it was created (with Google, an email link, or the &ldquo;Email me&rdquo; box, with the page that box
+            was on) and, if an existing account first used the box later, when and on which page;
+          </li>
           <li>if you use the chat, today&apos;s message and token count (see below).</li>
         </ul>
         <p>
@@ -91,7 +107,14 @@ const SECTIONS: LegalSection[] = [
         <p>
           With Google, we ask only for your email address and whether Google has verified it; we do not receive
           your name, photo, contacts or anything else, and Google learns that you signed in to this site. With
-          an email link, the address you type gets one email; nothing is stored unless the link is opened.
+          an email link, the address you type gets one email; no account is stored unless the link is opened.
+        </p>
+        <p>
+          <strong>Limiting emails.</strong> Each emailed link (sign-in or &ldquo;Email me&rdquo;) costs us money and
+          could be requested for someone else&apos;s address, so we count them: at most three a day to one address,
+          and a fixed number a day in all. For that we keep a one-way hash of each address a link was requested
+          for, and how many, for the current day (UTC) only. The address itself is not stored, and the
+          record is overwritten the next day and deleted by the next daily email run.
         </p>
         <p>
           <strong>Cookies.</strong> Signing in sets two cookies, both for 30 days: <Code>fcw_session</Code>,

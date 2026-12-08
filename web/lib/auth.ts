@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { decodeFollow, encodeFollow, FOLLOW_LINK_TTL_SECONDS, type FollowTarget } from "./notify";
 import {
   LOGIN_TTL_SECONDS,
   normalizeEmail,
@@ -51,10 +52,14 @@ export function safeNextPath(raw: unknown): string {
   return s;
 }
 
-/** `next` with `signed_in=<method>` added, so the browser can count the sign-in. */
-export function withSignedInFlag(next: string, method: SignInMethod): string {
+/**
+ * `next` with `signed_in=<method>` added, so the browser can count the
+ * sign-in, and `notify=<kind>` when the link confirmed an "Email me" follow.
+ */
+export function withSignedInFlag(next: string, method: SignInMethod, follow?: FollowTarget | null): string {
   const url = new URL(next, "http://x");
   url.searchParams.set("signed_in", method);
+  if (follow) url.searchParams.set("notify", follow.kind);
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
@@ -72,8 +77,29 @@ export function readSession(
   return payload && payload.exp != null ? { email: payload.email } : null;
 }
 
-export function signLoginToken(email: string, secret: string, nowSeconds = Math.floor(Date.now() / 1000)): string {
-  return signSubscriptionToken({ purpose: "login", email, exp: nowSeconds + LOGIN_TTL_SECONDS }, secret);
+/** The emailed sign-in link's token; `follow` is the "Email me" box's follow, applied on opening it. */
+export function signLoginToken(
+  email: string,
+  secret: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  follow?: FollowTarget | null
+): string {
+  const ttl = follow ? FOLLOW_LINK_TTL_SECONDS : LOGIN_TTL_SECONDS;
+  return signSubscriptionToken(
+    { purpose: "login", email, exp: nowSeconds + ttl, ...(follow ? { follow: encodeFollow(follow) } : {}) },
+    secret
+  );
+}
+
+/** The address and follow a sign-in link carries, or null for a forged, expired or other-purpose token. */
+export function readLogin(
+  token: string | null | undefined,
+  secret: string,
+  nowSeconds = Math.floor(Date.now() / 1000)
+): { email: string; follow: FollowTarget | null } | null {
+  const payload = verifySubscriptionToken(token, "login", secret, nowSeconds);
+  if (!payload || payload.exp == null) return null;
+  return { email: payload.email, follow: decodeFollow(payload.follow) };
 }
 
 export function readLoginToken(
@@ -81,8 +107,7 @@ export function readLoginToken(
   secret: string,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): string | null {
-  const payload = verifySubscriptionToken(token, "login", secret, nowSeconds);
-  return payload && payload.exp != null ? payload.email : null;
+  return readLogin(token, secret, nowSeconds)?.email ?? null;
 }
 
 export function cookieOptions(secure: boolean, maxAge: number, httpOnly = true) {

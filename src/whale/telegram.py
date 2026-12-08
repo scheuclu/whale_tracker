@@ -11,6 +11,7 @@ import logging
 import re
 import time
 import unicodedata
+import urllib.parse
 
 import httpx
 
@@ -189,6 +190,13 @@ def member_page_url(name: str, base_url: str | None = None,
     if bioguide_id and _BIOGUIDE.fullmatch(bioguide_id):
         slug = f"{slug}-{bioguide_id.lower()}"
     path = f"/members/{slug}"
+    return f"{base_url.rstrip('/')}{path}" if base_url else path
+
+
+def ticker_page_url(symbol: str, base_url: str | None = None) -> str:
+    """The ticker's dashboard page, `/tickers/<SYMBOL>`; mirrors `tickerHref`
+    in web/lib/format.ts."""
+    path = f"/tickers/{urllib.parse.quote(symbol.strip().upper(), safe='')}"
     return f"{base_url.rstrip('/')}{path}" if base_url else path
 
 
@@ -442,6 +450,10 @@ def _names(names: list[str], cap: int | None) -> str:
     return ", ".join(names[:cap]) + f" …+{len(names) - cap} more"
 
 
+# Opens the line of an unreadable filing's message that carries the reason.
+UNPARSED_NOTE = "⚠️ Could not parse"
+
+
 def format_unparsed(member: str, party: str | None, state: str | None,
                     district: str | None, chamber: str | None,
                     filing_date: str | None, pdf_url: str, reason: str) -> str:
@@ -450,9 +462,15 @@ def format_unparsed(member: str, party: str | None, state: str | None,
     return (
         f"🏛 <b>New filing — {esc(header)}</b>\n"
         f"Filed {esc(filing_date or 'unknown')}\n\n"
-        f"⚠️ Could not parse ({esc(reason)}) — open the PDF.\n"
+        f"{UNPARSED_NOTE} ({esc(reason)}) — open the PDF.\n"
         f"{esc(pdf_url)}"
     )
+
+
+def is_unparsed_message(text: str | None) -> bool:
+    """Whether `text` is a `format_unparsed` message: an operator's note
+    (the reason is the pipeline's own error), logged as a `filing` alert."""
+    return bool(text) and f"\n{UNPARSED_NOTE} (" in text
 
 
 # --- insiders (SEC Form 4) ---------------------------------------------------

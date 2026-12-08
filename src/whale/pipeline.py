@@ -39,6 +39,7 @@ def run(config: Config, dry_run: bool = False) -> None:
         tally.insiders_stored = _sync_insiders(conn, config)
         tally.alerts_sent += notify_insiders(conn, config, dry_run=dry_run)
         _post_to_x(conn, config, dry_run=dry_run)
+        _post_to_channel(conn, config, dry_run=dry_run)
         digest.scheduled(conn, config, dry_run=dry_run)
         _sync_prices(conn, config, dry_run=dry_run)
         _classify_issuers(conn, config)
@@ -1151,44 +1152,8 @@ def notify_pending(conn: sqlite3.Connection, config: Config, dry_run: bool = Fal
         if filing["id"] in watched_ids or filing["id"] in held or filing["id"] in consumed:
             continue
         rows = [dict(r) for r in db.transactions_for_filing(conn, filing["id"])]
-        for r in rows:
-            r["delay_days"] = stats.disclosure_delay_days(r["tx_date"], filing["filing_date"])
-        # None unless every trade is past `alerts.late_filing_days`. Then the
-        # message leads with how late the filing was — no extra message — and
-        # the filing is recorded once as a late_filing alert after delivery.
-        late_by = stats.filing_late_by_days((r["delay_days"] for r in rows),
-                                            config.alerts.late_filing_days)
-
-        contexts = {}
-        for ticker in {r["ticker"] for r in rows if r["ticker"]}:
-            ctx = stats.ticker_context(conn, ticker, config.alerts.window_days)
-            if ctx:
-                contexts[ticker] = ctx
-
         name = filing["member_name"] or filing["filer_name"]
-        common = dict(
-            member=name,
-            party=filing["party"],
-            state=_state_of(filing),
-            district=_district_of(filing),
-            chamber=filing["member_chamber"] or filing["chamber"],
-            filing_date=filing["filing_date"],
-            pdf_url=filing["pdf_url"],
-            transactions=rows,
-            contexts=contexts,
-            late_by_days=late_by,
-        )
-        if len(rows) > telegram.FILING_ROW_BUDGET:
-            # Past the budget every row would lose its asset name and trade
-            # date to fit. A summary — the largest trades in full, the rest
-            # by bracket, and the member's page for the whole table — says
-            # more than a wall of tickers. Watched members never reach here:
-            # their filings were split per transaction above and stay exempt.
-            text = telegram.format_filing_summary(
-                member_url=telegram.member_page_url(name, config.dashboard_url,
-                                                    filing["bioguide_id"]), **common)
-        else:
-            text = telegram.format_filing(**common)
+        text, late_by = routine_filing_message(conn, config, filing, rows)
         if _deliver(config, text, dry_run) and not dry_run:
             db.set_status(conn, filing["id"], "notified", None)
             db.mark_notified(conn, filing["id"])
@@ -1229,6 +1194,58 @@ def notify_pending(conn: sqlite3.Connection, config: Config, dry_run: bool = Fal
             sent += 1
         conn.commit()
     return sent
+
+
+def routine_filing_message(conn: sqlite3.Connection, config: Config, filing,
+                           rows: list[dict]) -> tuple[str, int | None]:
+    """The one message a routine filing gets, and how many days past the
+    deadline it was (None unless every trade is late).
+
+    `filing` is a row of `db.filings_by_status` (the filing joined to its
+    member); `rows` its transactions as dicts, which gain `delay_days`. Also
+    what the public channel (channel.py) posts for a watched member's
+    filing, so the channel cannot tell a watched filing from any other.
+    """
+    for r in rows:
+        r["delay_days"] = stats.disclosure_delay_days(r["tx_date"], filing["filing_date"])
+    # None unless every trade is past `alerts.late_filing_days`. Then the
+    # message leads with how late the filing was — no extra message — and
+    # the filing is recorded once as a late_filing alert after delivery.
+    late_by = stats.filing_late_by_days((r["delay_days"] for r in rows),
+                                        config.alerts.late_filing_days)
+
+    contexts = {}
+    for ticker in {r["ticker"] for r in rows if r["ticker"]}:
+        ctx = stats.ticker_context(conn, ticker, config.alerts.window_days)
+        if ctx:
+            contexts[ticker] = ctx
+
+    name = filing["member_name"] or filing["filer_name"]
+    common = dict(
+        member=name,
+        party=filing["party"],
+        state=_state_of(filing),
+        district=_district_of(filing),
+        chamber=filing["member_chamber"] or filing["chamber"],
+        filing_date=filing["filing_date"],
+        pdf_url=filing["pdf_url"],
+        transactions=rows,
+        contexts=contexts,
+        late_by_days=late_by,
+    )
+    if len(rows) > telegram.FILING_ROW_BUDGET:
+        # Past the budget every row would lose its asset name and trade
+        # date to fit. A summary — the largest trades in full, the rest
+        # by bracket, and the member's page for the whole table — says
+        # more than a wall of tickers. Watched members never reach here
+        # from notify_pending: their filings are split per transaction
+        # and stay exempt.
+        text = telegram.format_filing_summary(
+            member_url=telegram.member_page_url(name, config.dashboard_url,
+                                                filing["bioguide_id"]), **common)
+    else:
+        text = telegram.format_filing(**common)
+    return text, late_by
 
 
 def _notify_watched_filing(conn: sqlite3.Connection, config: Config, filing,
@@ -1417,6 +1434,25 @@ def _post_to_x(conn: sqlite3.Connection, config: Config, dry_run: bool = False) 
         log.info("x: %s", result.summary())
     except Exception:
         log.exception("x posting failed")
+
+
+def _post_to_channel(conn: sqlite3.Connection, config: Config, dry_run: bool = False) -> None:
+    """Mirror the alerts just logged to the public Telegram channel
+    (channel.py, `telegram.public_channel`). After every message step, like
+    the X step, so the operator's own chat has had every message first; never
+    raises: a send that fails is tried again next run, and nothing here may
+    cost a private message or the commit."""
+    if not config.telegram.public_channel:
+        return
+    try:
+        from . import channel
+
+        result = channel.sync(conn, config, dry_run=dry_run)
+        for text in result.previews:
+            print("\n" + "─" * 60 + "\n[channel] " + text)
+        log.info("channel: %s", result.summary())
+    except Exception:
+        log.exception("public channel posting failed")
 
 
 def _deliver(config: Config, text: str, dry_run: bool) -> bool:

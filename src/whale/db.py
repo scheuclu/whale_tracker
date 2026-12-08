@@ -618,6 +618,22 @@ CREATE TABLE IF NOT EXISTS x_posts (
 );
 """
 
+# Public Telegram channel (schema 19, channel.py): one row per alert the step
+# has handled, so an alert is sent to the channel once and a failed send is
+# tried again. The text is not kept: it is the alert's own message (or, for a
+# watched member's filing, the routine message rebuilt from stored rows).
+_CHANNEL_POSTS_DDL = """
+CREATE TABLE IF NOT EXISTS channel_posts (
+  alert_id INTEGER PRIMARY KEY REFERENCES alerts(id) ON DELETE CASCADE,
+  chat TEXT NOT NULL,                  -- telegram.public_channel at the time
+  status TEXT NOT NULL,                -- 'posted' | 'failed' | 'rejected' | 'skipped'
+  message_id TEXT,                     -- Telegram's id for the channel post, once posted
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  updated_at TEXT NOT NULL
+);
+"""
+
 # Statuses whose transactions count toward statistics. A filing that failed to
 # parse contributes nothing, and one that is merely 'new' has no rows yet.
 COUNTED_STATUSES = ("parsed", "notified", "backfilled")
@@ -729,14 +745,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if version < 18:
         # Public X posts; empty until the step first runs with x.enabled.
         conn.executescript(_X_POSTS_DDL)
+    if version < 19:
+        # Public Telegram channel; empty until the step first runs with
+        # telegram.public_channel set.
+        conn.executescript(_CHANNEL_POSTS_DDL)
     if version < 20:
         # Mistyped prices inside one filing (LOOP's $203.00 beside $0.2030)
         # are now part of the `implausible` flag. Add the new rule's verdicts
         # to the stored rows, and only those, so the committed database is
         # corrected on the pipeline's next run with no manual recompute (see
         # `recompute_mistyped_prices` for why not the full re-judge).
-        # Numbered past 19, which the Telegram channel's table (#146) takes;
-        # idempotent, so running it on either side of that merge is safe.
+        # Idempotent: a second run adds nothing.
         from . import insiders
 
         insiders.recompute_mistyped_prices(conn)

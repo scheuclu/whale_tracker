@@ -13,6 +13,7 @@ import { Disclosure, RangeCaption } from "../../disclosure";
 import { BackLink, DataError, PAGE_STACK, Quiet } from "../../page-header";
 import { ShareControl } from "../../share-control";
 import { FollowButton, GetAlertsPopover } from "../../watchlist-client";
+import { NotifyMe } from "../../notify-me";
 import { absoluteUrl } from "@/lib/site";
 import { Segmented } from "../../ui";
 import { MemberTrack } from "./member-track";
@@ -131,6 +132,8 @@ export async function MemberDetail({
           <MemberGlance detail={detail} tickers={tickers} />
         </div>
       </header>
+
+      {bioguideId ? <NotifyMe kind="member" id={bioguideId} label={member} /> : null}
 
       <MemberTimeline member={member} />
 

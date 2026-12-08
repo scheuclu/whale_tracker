@@ -9,6 +9,7 @@ import {
   withSignedInFlag,
   type SignInMethod,
 } from "./auth";
+import { followLists, type FollowTarget } from "./notify";
 import { subscriptionBackend } from "./subscription-blob";
 import { signInAccount, type StoredSubscription, type SubscriptionBlobBackend } from "./subscription-store";
 import { alertsSecret, SESSION_TTL_SECONDS } from "./subscription-token";
@@ -34,21 +35,35 @@ export function signInError(req: Request, code: string, next?: string): NextResp
   return NextResponse.redirect(url, { status: 303, headers: NO_STORE });
 }
 
-/** Creates or verifies the account, sets the session, and sends the reader on. */
+/**
+ * Creates or verifies the account, sets the session, and sends the reader on.
+ * `follow` is an "Email me" confirmation (`lib/notify.ts`): it is added to the
+ * account, recorded as the box's (`origin` / `notifyMeLater`), and email
+ * alerts are switched on, since being emailed about it is what the reader
+ * asked for and has now confirmed from their inbox. `onSignedIn` runs once
+ * the account is stored (the confirm route counts it there).
+ */
 export async function completeSignIn(
   req: Request,
   email: string,
   method: SignInMethod,
-  next: string
+  next: string,
+  follow: FollowTarget | null = null,
+  onSignedIn?: (sub: StoredSubscription) => Promise<void>
 ): Promise<NextResponse> {
   const auth = authBackend();
   if (!auth) return signInError(req, "unavailable", next);
+  let sub: StoredSubscription;
   try {
-    await signInAccount(auth.backend, auth.secret, email);
+    sub = await signInAccount(auth.backend, auth.secret, email, followLists(follow), new Date(), {
+      method,
+      notifyMe: follow,
+    });
   } catch {
     return signInError(req, "failed", next);
   }
-  const res = NextResponse.redirect(new URL(withSignedInFlag(next, method), req.url), {
+  await onSignedIn?.(sub);
+  const res = NextResponse.redirect(new URL(withSignedInFlag(next, method, follow), req.url), {
     status: 303,
     headers: NO_STORE,
   });
