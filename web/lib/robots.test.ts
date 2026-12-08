@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import robots from "../app/robots.ts";
+import robots, { CARD_FETCHERS } from "../app/robots.ts";
 
 // robots.txt matching per RFC 9309: `*` matches any run of characters, `$`
 // anchors the end, the longest matching rule wins, and a tie goes to Allow.
@@ -32,7 +32,9 @@ test("the matcher follows RFC 9309 precedence", () => {
   assert.equal(allowed(rules, "/x?a=1&b=2"), false);
 });
 
-for (const g of groups) {
+const isCardFetcher = (g: { agents: string[] }) => g.agents.every((a) => CARD_FETCHERS.includes(a));
+
+for (const g of groups.filter((g) => !isCardFetcher(g))) {
   const who = g.agents.includes("*") ? "*" : "AI crawlers";
 
   test(`${who}: pages stay crawlable`, () => {
@@ -68,3 +70,24 @@ for (const g of groups) {
     }
   });
 }
+
+test("X's card fetcher can read every link the X feed posts, and its card", () => {
+  const twitterbot = groups.find((g) => g.agents.includes("Twitterbot"));
+  assert.ok(twitterbot, "Twitterbot has its own group");
+  // Without it Twitterbot obeys `*`, whose `/members/*?` hides the member-page card.
+  const star = groups.find((g) => g.agents.includes("*"))!;
+  assert.equal(allowed(star, "/members/debbie-dingell-d000624?utm_source=x"), false);
+  for (const url of [
+    "/members/debbie-dingell-d000624?utm_source=x",
+    "/members/debbie-dingell-d000624/opengraph-image",
+    "/tickers/KO?utm_source=x",
+    "/tickers/KO/opengraph-image",
+    "/cards/issuer/BHVN/opengraph-image",
+    "/insiders/jane-doe-0001234567?utm_source=x",
+  ]) {
+    assert.ok(allowed(twitterbot!, url), `${url} should be allowed for Twitterbot`);
+  }
+  for (const url of ["/api/export.csv", "/api/health", "/admin"]) {
+    assert.equal(allowed(twitterbot!, url), false, `${url} stays private`);
+  }
+});

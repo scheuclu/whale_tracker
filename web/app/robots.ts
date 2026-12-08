@@ -39,15 +39,25 @@ const AI_CRAWLERS = [
   "MistralAI-User",
 ];
 
+/**
+ * X's card fetcher. It reads robots.txt and shows no card for a URL it may
+ * not fetch, and it fetches only URLs that someone posted, so the view rules
+ * below (an unbounded crawl space) have nothing to protect from it. They
+ * would cost the card on every X post of a member page: the @fatcatwatching
+ * feed (src/whale/xpost.py) links `/members/<slug>?utm_source=x`, which
+ * `/members/*?` matches.
+ */
+export const CARD_FETCHERS = ["Twitterbot"];
+
+/** Never fetched by anyone: a download, the scan images, the health probe, the operator's page. */
+const PRIVATE = ["/api/export.csv", "/api/scan-page/", "/api/health", "/admin"];
+
 /** Parameters of the `/insiders` list that select a view rather than a page (`t`, the issuer, is a page). */
 const INSIDER_VIEW_PARAMS = ["w", "action", "cik", "sort", "dir", "n"];
 
 export const DISALLOW = [
-  "/api/export.csv",
-  "/api/scan-page/",
-  "/api/health",
-  // The operator's account list: noindex and behind sign-in, kept out of crawls too.
-  "/admin",
+  // The operator's account list (/admin) is noindex and behind sign-in, kept out of crawls too.
+  ...PRIVATE,
   ...INSIDER_VIEW_PARAMS.map((p) => `/insiders?${p}=`),
   // A second parameter is always a view: an issuer plus a window, or a filter plus a sort.
   "/insiders?*&",
@@ -62,6 +72,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       { userAgent: "*", allow: ["/", "/api/v1/"], disallow: DISALLOW },
       { userAgent: AI_CRAWLERS, allow: ["/", "/api/v1/"], disallow: DISALLOW },
+      { userAgent: CARD_FETCHERS, allow: ["/"], disallow: PRIVATE },
     ],
     sitemap: absoluteUrl("/sitemap.xml"),
   };

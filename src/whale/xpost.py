@@ -1,12 +1,11 @@
-"""Public X posts (@fatcatwatching): the alert log, mirrored.
+"""Public X posts (@fatcatwatching): the alert log, edited for a public feed.
 
 Every message the pipeline delivers is a row in `alerts` (db.record_alert).
-This step posts the ones a public account should carry — a congressional
-filing, a congressional cluster, an insider filing, an insider cluster — as
-short posts that link to the dashboard, and records each attempt in
-`x_posts`, so an alert is posted once and a failed post is tried again by
-the next run. Telegram is untouched: nothing here can hold a message back,
-and the step never raises into the pipeline.
+This step posts the ones a public account should carry as short posts that
+link to the dashboard, and records each attempt in `x_posts`, so an alert is
+posted once and a failed post is tried again by the next run. Telegram is
+untouched: nothing here can hold a message back, and the step never raises
+into the pipeline.
 
 The posts follow the rules every other surface follows (CLAUDE.md):
 amounts are the disclosed ranges, an open-ended top bracket is `≥floor`,
@@ -14,17 +13,39 @@ transcribed rows never enter a total, an insider value is "shares × reported
 price", direction is a word, and the tone is playful, never accusatory. They
 are written from the stored rows, not from the Telegram text: that text is
 HTML, runs to thousands of characters, and links to the PDF rather than the
-dashboard.
+dashboard. Each post says who traded what, in which direction, the range,
+and when it was traded against when it was filed.
 
-A watched member's filing (`watchlist`, every trade its own message) and an
-option trade (`options`) are posted as their filing, once: the first such
-alert of a filing carries the filing's post and the rest are set aside, as
-are replays. An option alert whose filing also had its own `filing` message
-is left to that one. Not posted: the `late_filing` marker (the filing's own
-post says it was late) and a filing alert with no rows (a scan nobody could
-read). Alerts older than `x.max_age_hours` are old news and are
-left alone, which is also what keeps the first run after `x.enabled` is
-turned on from replaying the history.
+What the feed carries, and why it is not every alert:
+
+- A congressional filing only when it holds a stock, fund or option with a
+  ticker (`alerts.cluster_asset_types`). A Treasury bill roll, a municipal
+  bond or a private fund is housekeeping on a public feed, for the reason
+  the cluster finder ignores them; the dashboard still lists them.
+- A watched member's filing (`watchlist`, every trade its own message) and an
+  option trade (`options`) are posted as their filing, once: the first such
+  alert of a filing carries the filing's post and the rest are set aside, as
+  are replays. An option alert whose filing also had its own `filing` message
+  is left to that one.
+- Insider filings for one issuer and direction that one run logged (a burst:
+  Amphenol's three executives, the Batista brothers) are one post, carried
+  by the first alert of the burst; the others are set aside.
+- At most `x.max_insider_filings_per_day` single-insider posts a rolling day.
+  They are ~80% of the alert log. Each run posts in priority order —
+  congressional clusters, congressional filings, insider clusters, insider
+  buys, insider sales, largest first — so a busy Form 4 night never crowds
+  out a member's filing. An insider filing over the cap waits, and is old
+  news after `x.max_age_hours`.
+- Not posted: the `late_filing` marker (the filing's own post says it was
+  late) and a filing alert with no rows (a scan nobody could read). Alerts
+  older than `x.max_age_hours` are old news and are left alone, which is also
+  what keeps the first run after `x.enabled` is turned on from replaying the
+  history.
+
+One cashtag per post: X refuses a second one (403), so the first, the post's
+subject, keeps its `$`. No hashtags and no @-mentions: X's automation rules
+forbid unsolicited automated mentions, and a feed that tags a member on each
+trade reads as an accusation.
 """
 
 from __future__ import annotations
@@ -59,6 +80,9 @@ URL_WEIGHT = 23
 _LIGHT_RANGES = ((0, 4351), (8192, 8205), (8208, 8223), (8242, 8247))
 _URL_RE = re.compile(r"https?://\S+")
 _CASHTAG_RE = re.compile(r"[A-Z]{1,6}")
+# A cashtag as twitter-text finds one (`$MSFT`, `$BRK.B`, any case); amounts
+# ("$15k") start with a digit.
+_CASHTAG_IN_TEXT = re.compile(r"(?<![\w$])\$([A-Za-z]{1,6}(?:[._][A-Za-z]{1,2})?)(?![A-Za-z0-9_])")
 _CIK_RE = re.compile(r"\d{10}")
 
 POSTED_KINDS = (stats.FILING_KIND, stats.CLUSTER_KIND, stats.INSIDER_FILING_KIND,
@@ -69,7 +93,15 @@ UTM = "utm_source=x"
 
 VERB = {"purchase": "↗ Bought", "sale": "↘ Sold", "sale_partial": "↘ Sold part of",
         "exchange": "⇄ Exchanged"}
+# The same verbs inside a sentence ("Rep. X sold $KO").
+VERB_IN_TEXT = {"purchase": "bought", "sale": "sold", "sale_partial": "sold part of",
+                "exchange": "exchanged"}
 SIDE = {"buy": "bought", "sell": "sold"}
+INSIDER_ACTION = {"buy": "purchase", "sell": "sale"}
+# A pipeline run logs its insider alerts within seconds and runs are 90
+# minutes apart, so alerts of one issuer and direction closer than this are
+# one run's burst.
+BURST_GAP = timedelta(minutes=10)
 
 
 # --- length -------------------------------------------------------------------
@@ -123,14 +155,56 @@ def volume_text(min_cents: int | None, max_cents: int | None, open_ended: bool =
     return f"{_usd(min_cents)}–{_usd(max_cents)}"
 
 
-def _day(iso: str | None) -> str | None:
+def _date(iso: str | None) -> date | None:
     if not iso:
         return None
     try:
-        d = date.fromisoformat(iso[:10])
+        return date.fromisoformat(iso[:10])
     except ValueError:
         return None
-    return f"{d:%b} {d.day}"
+
+
+def _day(iso: str | None, year: int | None = None) -> str | None:
+    """`Nov 3`, or `Nov 3, 2025` when it is not in `year` (the filing's)."""
+    d = _date(iso)
+    if d is None:
+        return None
+    out = f"{d:%b} {d.day}"
+    return out if year is None or d.year == year else f"{out}, {d.year}"
+
+
+def _span(first: date, last: date, year: int) -> str:
+    """`Oct 6`, `Oct 6–14`, `Oct 6–Nov 14`; a year only when it is not `year`."""
+    a = _day(first.isoformat(), year)
+    if first == last:
+        return a
+    if (first.year, first.month) == (last.year, last.month) and first.year == year:
+        return f"{a}–{last.day}"
+    return f"{a}–{_day(last.isoformat(), year)}"
+
+
+def _days_later(delays: list[int]) -> str:
+    lo, hi = min(delays), max(delays)
+    if lo != hi:
+        return f"{lo}–{hi} days later"
+    return "same day" if lo == 0 else f"{_plural(lo, 'day')} later"
+
+
+def _when(tx_dates: list[str | None], filing_date: str | None) -> str | None:
+    """`Traded Nov 3 · filed Dec 2 (29 days later)`: the trade dates as filed
+    against the filing date, the STOCK Act's clock (trade → filing, never the
+    notification column). When any date is missing or contradicts the filing
+    date (a mistyped year), only the filing date is given: a negative delay is
+    not a fact about anyone, and the dashboard flags the row."""
+    filed = _date(filing_date)
+    if filed is None:
+        return None
+    delays = [stats.disclosure_delay_days(d, filing_date[:10]) for d in tx_dates]
+    if not tx_dates or any(d is None for d in delays):
+        return f"Filed {_day(filing_date)}"
+    dates = sorted(_date(d) for d in tx_dates)
+    return (f"Traded {_span(dates[0], dates[-1], filed.year)} · filed {_day(filing_date)} "
+            f"({_days_later(delays)})")
 
 
 def _link(base_url: str, path: str, fragment: str = "") -> str:
@@ -146,21 +220,153 @@ def _plural(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
+# --- names --------------------------------------------------------------------
+
+# Words that make a reporting owner a company, fund or trust rather than a
+# person. A false match only leaves a person's name as filed.
+_ENTITY_RE = re.compile(
+    r"\b(?:LLC|L\.?L\.?C|LLP|L\.?P|INC|CORP|CORPORATION|CO|COMPANY|LTD|LIMITED|PLC|N\.?V|S\.?A|AG|SE|"
+    r"GMBH|SARL|FUNDS?|TRUST|HOLDINGS?|CAPITAL|PARTNERS|PARTNERSHIP|MANAGEMENT|ADVISORS|ADVISERS|"
+    r"ASSOCIATES|VENTURES|INVESTMENTS?|GROUP|FOUNDATION|BANK|INSURANCE|ENTERPRISES|EQUITY|ESTATE)\b",
+    re.I)
+_SUFFIX_RE = re.compile(r"(?:JR|SR|II|III|IV)\.?", re.I)
+_INITIAL_RE = re.compile(r"[A-Za-z]\.?")
+_SMALL_WORDS = {"AND": "and", "OF": "of", "THE": "the", "FOR": "for"}
+_TITLE_SHORT = (("chief executive officer", "CEO"), ("chief financial officer", "CFO"),
+                ("chief operating officer", "COO"), ("chief technology officer", "CTO"))
+
+
+def _cap_word(word: str) -> str:
+    """`ZAPICO` → `Zapico`, `O'BRIEN` → `O'Brien`, `SMITH-JONES` → `Smith-Jones`."""
+    return re.sub(r"[A-Za-z]+", lambda m: m.group(0).capitalize(), word)
+
+
+def _person_case(name: str) -> str:
+    """An all-caps name in name case; a name filed in mixed case stays as filed."""
+    if name != name.upper():
+        return name
+    return " ".join(w if w.rstrip(".").upper() in ("II", "III", "IV") or _INITIAL_RE.fullmatch(w)
+                    else _cap_word(w) for w in name.split())
+
+
+def _first_last(name: str) -> str | None:
+    """`Zapico David A` → `David A Zapico`, or None when the order is not
+    certain. EDGAR files people surname first, and only the unambiguous shapes
+    are turned: surname + given name, or + one initial, with an optional
+    Jr./Sr./II–IV. `Sagati Aghili Naseem` (two surnames) cannot be told from
+    `Fogarty Kevin Michael` (two given names), so both stay as filed."""
+    if "," in name:
+        return None
+    tokens = name.split()
+    suffix = [tokens.pop()] if len(tokens) >= 3 and _SUFFIX_RE.fullmatch(tokens[-1]) else []
+    if len(tokens) == 2 or (len(tokens) == 3 and _INITIAL_RE.fullmatch(tokens[2])):
+        return " ".join(tokens[1:] + tokens[:1] + suffix)
+    return None
+
+
+def person_names(names: list[str], people: list[bool]) -> list[str]:
+    """Reporting owners' names the way a reader expects them. People's names
+    are turned to first-last only when every person's name in the list can be
+    (one list never mixes the two orders); a company, fund or trust, or an
+    owner not known to be a person, is printed as filed, less EDGAR's tags."""
+    tidy = [re.sub(r"\s+", " ", n or "").strip() for n in names]
+    person = [bool(p) and not _ENTITY_RE.search(n) for n, p in zip(tidy, people)]
+    turned = [_first_last(n) if p else None for n, p in zip(tidy, person)]
+    flip = all(t is not None for t, p in zip(turned, person) if p)
+    return [_person_case(t if flip else n) if p else (issuer_label(n) or n)
+            for n, p, t in zip(tidy, person, turned)]
+
+
+def officer_title(title: str) -> str:
+    """`CHIEF EXECUTIVE OFFICER` → `CEO`, `PRESIDENT AND CEO` → `President and
+    CEO`; a title filed in mixed case keeps its case."""
+    t = re.sub(r"\s+", " ", title).strip()
+    for long, short in _TITLE_SHORT:
+        t = re.sub(long, short, t, flags=re.I)
+    if t != t.upper():
+        return t
+    return " ".join(_SMALL_WORDS.get(w, w if len(re.sub(r"[^A-Za-z]", "", w)) <= 3 else _cap_word(w))
+                    for w in t.split())
+
+
+def issuer_label(name: str | None) -> str | None:
+    """The issuer without EDGAR's conformed-name tags: `AMPHENOL CORP /DE/` →
+    `AMPHENOL CORP`, `AMETEK INC/` → `AMETEK INC`. Case stays as filed: brands
+    style themselves (AMETEK, NVIDIA)."""
+    if not name:
+        return None
+    out = re.sub(r"\s+", " ", name).strip()
+    for _ in range(2):
+        out = re.sub(r"\s*/(?:[A-Za-z]{2,3}/?)?$", "", out).strip()
+    return out or None
+
+
+def _is_person(owner) -> bool:
+    return bool(owner["officer_title"] or owner["is_officer"] or owner["is_director"])
+
+
+def _roles(owner) -> str:
+    roles = [
+        officer_title(owner["officer_title"]) if owner["officer_title"]
+        else ("Officer" if owner["is_officer"] else None),
+        "Director" if owner["is_director"] else None,
+        "10% owner" if owner["is_ten_percent_owner"] else None,
+    ]
+    return ", ".join(r for r in roles if r)
+
+
+def _owner_labels(owner_lists: list) -> list[str]:
+    """`John Yetimoglu (Director)`, `+8 joint filers`: one label per filing,
+    from its primary reporting owner, names made consistent across them."""
+    primaries = [owners[0] if owners else None for owners in owner_lists]
+    names = person_names([(p["name"] or p["insider_cik"]) if p else "An insider" for p in primaries],
+                         [_is_person(p) if p else False for p in primaries])
+    out = []
+    for name, primary, owners in zip(names, primaries, owner_lists):
+        role = _roles(primary) if primary else ""
+        label = name + (f" ({role})" if role else "")
+        if len(owners) > 1:
+            label += f" and {_plural(len(owners) - 1, 'joint filer')}"
+        out.append(label)
+    return out
+
+
 # --- composing ----------------------------------------------------------------
 
 
 def compose(conn: sqlite3.Connection, alert, config: Config) -> str | None:
     """The post for one alert row, or None when the alert is not one the public
     account carries (see the module docstring)."""
+    text = _compose(conn, alert, config)
+    return one_cashtag(text) if text is not None else None
+
+
+def one_cashtag(text: str) -> str:
+    """Keep the first cashtag and print later ones as plain symbols. The API
+    refuses a post with more than one ("Posts are limited to a maximum of one
+    cashtag", 403, 2026-11-03), and the first is the post's subject: the
+    headline's ticker, or a filing's largest stock line."""
+    seen = False
+
+    def keep_first(m: re.Match) -> str:
+        nonlocal seen
+        if seen:
+            return m.group(1)
+        seen = True
+        return m.group(0)
+
+    return _CASHTAG_IN_TEXT.sub(keep_first, text)
+
+
+def _compose(conn: sqlite3.Connection, alert, config: Config) -> str | None:
     base = config.dashboard_url
     if not base:
         return None
     kind = alert["kind"]
     if kind == stats.FILING_KIND:
-        return _filing_post(conn, alert, base, config.alerts.late_filing_days)
+        return _filing_post(conn, alert, config)
     if kind in _PER_TRADE_KINDS:
-        return (_filing_post(conn, alert, base, config.alerts.late_filing_days)
-                if _carries_filing(conn, alert) else None)
+        return _filing_post(conn, alert, config) if _carries_filing(conn, alert) else None
     if kind == stats.CLUSTER_KIND:
         return _cluster_post(alert, base)
     if kind == stats.INSIDER_FILING_KIND:
@@ -170,7 +376,13 @@ def compose(conn: sqlite3.Connection, alert, config: Config) -> str | None:
     return None
 
 
-def _filing_post(conn, alert, base: str, deadline_days: int) -> str | None:
+def _is_equity(row: dict, equity_types: set[str]) -> bool:
+    """A stock, fund or option with a ticker: what `alerts.cluster_asset_types`
+    counts, and what a reader on X can look up."""
+    return bool(row.get("ticker")) and (row.get("asset_type") or "").upper() in equity_types
+
+
+def _filing_post(conn, alert, config: Config) -> str | None:
     if alert["filing_id"] is None:
         return None
     filing = conn.execute(
@@ -182,21 +394,31 @@ def _filing_post(conn, alert, base: str, deadline_days: int) -> str | None:
     rows = [dict(r) for r in db.transactions_for_filing(conn, filing["id"])]
     if not rows:
         return None  # an unread scan: the filing alert said so, the public feed need not
+    equity_types = {t.upper() for t in config.alerts.cluster_asset_types}
+    if not any(_is_equity(r, equity_types) for r in rows):
+        return None  # Treasuries, bonds, private funds: housekeeping, on the dashboard
     name = filing["member_name"] or filing["filer_name"]
     state, district = _state_district(filing["state_district"])
     member = telegram.member_label(name, filing["party"], state, district,
                                    filing["member_chamber"] or filing["chamber"])
-    filed = _day(filing["filing_date"])
-    head = [f"🏛 {member} disclosed {_plural(len(rows), 'trade')}"
-            + (f", filed {filed}" if filed else "") + ":"]
-    delays = [stats.disclosure_delay_days(r["tx_date"], filing["filing_date"]) for r in rows]
-    late_by = stats.filing_late_by_days(delays, deadline_days)
-    if late_by is not None:
-        head.insert(0, f"⏰ Filed {_plural(late_by, 'day')} past the {deadline_days}-day deadline")
     transcribed = any(r.get("transcribed") for r in rows)
-    items = [line for line, _ in sorted(_filing_lines(rows, transcribed), key=lambda x: -x[1])]
-    tail = ["Read from a paper scan; amounts are on the page."] if transcribed else []
-    url = _link(base, telegram.member_page_url(name, None, filing["bioguide_id"]))
+    lines = _filing_lines(rows, transcribed, equity_types)
+    if len(lines) == 1:
+        head = [f"🏛 {member} {lines[0]['sentence']}"]
+        items = []
+    else:
+        head = [f"🏛 {member} disclosed {_plural(len(rows), 'trade')}:"]
+        items = [line["line"] for line in lines]
+    deadline = config.alerts.late_filing_days
+    late_by = stats.filing_late_by_days(
+        [stats.disclosure_delay_days(r["tx_date"], filing["filing_date"]) for r in rows], deadline)
+    if late_by is not None:
+        head.insert(0, f"⏰ Filed {_plural(late_by, 'day')} past the {deadline}-day deadline")
+    when = _when([r["tx_date"] for r in rows], filing["filing_date"])
+    tail = [when] if when else []
+    if transcribed:
+        tail.append("Read from a paper scan; amounts are on the page.")
+    url = _link(config.dashboard_url, telegram.member_page_url(name, None, filing["bioguide_id"]))
     return _fit(head, items, tail, url)
 
 
@@ -224,18 +446,18 @@ def _state_district(raw: str | None) -> tuple[str | None, str | None]:
     return state, (str(district) if district is not None else None)
 
 
-def _filing_lines(rows: list[dict], transcribed: bool) -> list[tuple[str, int]]:
-    """One line per (action, asset): `↗ Bought $MU ×3 · $3,003–$45k`, with the
-    floor it sorts by. A transcribed row never enters a sum (#1), so a scan's
-    lines carry no amount."""
+def _filing_lines(rows: list[dict], transcribed: bool, equity_types: set[str]) -> list[dict]:
+    """One entry per (action, asset), stocks first, then the largest floor:
+    `line` for a list (`↗ Bought $MU ×3 · $3,003–$45k`) and `sentence` for a
+    filing that is one such entry (`bought $3,003–$45k of $MU in 3 trades`).
+    A transcribed row never enters a sum (#1), so a scan's lines carry no
+    amount."""
     groups: dict[tuple[str, str], list[dict]] = {}
     for r in rows:
         what = cashtag(r.get("ticker")) or _asset(r.get("asset_name"))
         groups.setdefault((r["action"], what), []).append(r)
-    lines = []
+    out = []
     for (action, what), group in groups.items():
-        verb = VERB.get(action, action)
-        count = f" ×{len(group)}" if len(group) > 1 else ""
         amount = None
         floor = 0
         if not transcribed:
@@ -244,9 +466,19 @@ def _filing_lines(rows: list[dict], transcribed: bool) -> list[tuple[str, int]]:
                 volume.add(r.get("amount_min_cents"), r.get("amount_max_cents"),
                            r.get("amount_exact_cents"))
             amount = volume_text(volume.min_cents, volume.max_cents, volume.open_ended)
-            floor = volume.min_cents
-        lines.append((f"{verb} {what}{count}" + (f" · {amount}" if amount else ""), floor))
-    return lines
+            floor = volume.min_cents or 0
+        n = len(group)
+        line = f"{VERB.get(action, action)} {what}" + (f" ×{n}" if n > 1 else "") + (f" · {amount}" if amount else "")
+        if amount:
+            verb = "sold" if action == "sale_partial" else VERB_IN_TEXT.get(action, action)
+            sentence = f"{verb} {amount} of {what}"
+        else:
+            sentence = f"{VERB_IN_TEXT.get(action, action)} {what}"
+        sentence += f" in {n} trades" if n > 1 else ""
+        sentence += " (partial sale)" if amount and action == "sale_partial" else ""
+        equity = any(_is_equity(r, equity_types) for r in group)
+        out.append({"line": line, "sentence": sentence, "key": (not equity, -floor)})
+    return sorted(out, key=lambda e: e["key"])
 
 
 def _asset(name: str | None) -> str:
@@ -272,10 +504,46 @@ def _cluster_post(alert, base: str) -> str | None:
     return _fit(head, items, tail, _link(base, _ticker_path(symbol)))
 
 
-def _insider_filing_post(conn, alert, base: str) -> str | None:
-    side = SIDE.get(alert["direction"] or "")
-    if alert["insider_filing_id"] is None or not side:
-        return None
+def _parse_utc(iso: str) -> datetime:
+    return datetime.fromisoformat(iso.replace("Z", "+00:00"))
+
+
+def _iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _insider_burst(conn, alert) -> list | None:
+    """The insider filing alerts one run logged for `alert`'s issuer and
+    direction, oldest first, when `alert` is the first of them; None when an
+    earlier alert of the burst carries the post. Alerts less than BURST_GAP
+    apart are one burst (chained, so a slow run is not split)."""
+    issuer = conn.execute("SELECT issuer_cik FROM insider_filings WHERE id = ?",
+                          (alert["insider_filing_id"],)).fetchone()
+    if issuer is None or issuer["issuer_cik"] is None:
+        return [alert]
+    t = _parse_utc(alert["fired_at"])
+    rows = conn.execute(
+        """SELECT a.* FROM alerts a JOIN insider_filings f ON f.id = a.insider_filing_id
+           WHERE a.kind = ? AND a.direction = ? AND f.issuer_cik = ? AND a.fired_at BETWEEN ? AND ?
+           ORDER BY a.fired_at, a.id""",
+        (stats.INSIDER_FILING_KIND, alert["direction"], issuer["issuer_cik"],
+         _iso(t - timedelta(days=1)), _iso(t + timedelta(days=1)))).fetchall()
+    burst: list = []
+    last = None
+    for r in rows:
+        at = _parse_utc(r["fired_at"])
+        if burst and at - last > BURST_GAP:
+            if any(b["id"] == alert["id"] for b in burst):
+                break
+            burst = []
+        burst.append(r)
+        last = at
+    if not any(b["id"] == alert["id"] for b in burst):
+        return [alert]
+    return burst if burst[0]["id"] == alert["id"] else None
+
+
+def _insider_parts(conn, alert) -> dict | None:
     filing = conn.execute("SELECT * FROM insider_filings WHERE id = ?",
                           (alert["insider_filing_id"],)).fetchone()
     if filing is None:
@@ -284,35 +552,83 @@ def _insider_filing_post(conn, alert, base: str) -> str | None:
         """SELECT o.*, i.name FROM insider_filing_owners o
            LEFT JOIN insiders i ON i.cik = o.insider_cik
            WHERE o.filing_id = ? ORDER BY o.owner_index""", (filing["id"],)).fetchall()
-    symbol = filing["ticker"]
-    issuer = (filing["issuer_name"] or symbol or "the company").strip()
-    who = _owner_text(owners[0]) if owners else "An insider"
-    if len(owners) > 1:
-        who += f" +{len(owners) - 1} joint filer" + ("" if len(owners) == 2 else "s")
-    value = _insider_value(alert)
-    what = (f"{value} of {issuer} (shares × reported price)" if value
-            else f"shares of {issuer}; no price was reported")
-    head = [f"💼 Insider {'buy' if side == 'bought' else 'sale'}" + (f": {cashtag(symbol)}" if symbol else "")]
-    filed = _day(filing["filing_date"])
-    items = [f"{who} {side} {what}" + (f", filed {filed}." if filed else ".")]
+    rows = conn.execute(
+        "SELECT tx_date, late, price_per_share FROM insider_transactions WHERE filing_id = ? AND action = ?",
+        (filing["id"], INSIDER_ACTION.get(alert["direction"], ""))).fetchall()
+    return {"alert": alert, "filing": filing, "owners": owners, "rows": rows}
+
+
+def _insider_when(parts: list[dict]) -> str | None:
+    """`Traded Dec 4 · filed Dec 7 on SEC Form 4.`, with the 2-business-day
+    deadline (`late`, derived once at ingest) and a 10b5-1 plan for one
+    filing."""
+    filed = sorted(d for d in (_date(p["filing"]["filing_date"]) for p in parts) if d)
+    if not filed:
+        return None
+    year = filed[-1].year
+    traded = [(r["tx_date"], p["filing"]["filing_date"]) for p in parts for r in p["rows"]]
+    known = traded and all(stats.disclosure_delay_days(t, f[:10]) is not None for t, f in traded)
+    plan = len(parts) == 1 and parts[0]["filing"]["aff_10b5_one"] == 1
+    out = ""
+    if known:
+        dates = sorted(_date(t) for t, _ in traded)
+        out = f"Traded {_span(dates[0], dates[-1], year)}" + (" under a 10b5-1 plan" if plan else "") + " · filed "
+    else:
+        out = "Filed "
+    out += f"{_span(filed[0], filed[-1], year)} on SEC Form 4"
+    if len(parts) == 1 and any(r["late"] == 1 for r in parts[0]["rows"]):
+        out += ", after its 2-business-day deadline"
+    return out + "."
+
+
+def _insider_filing_post(conn, alert, base: str) -> str | None:
+    side = SIDE.get(alert["direction"] or "")
+    if alert["insider_filing_id"] is None or not side:
+        return None
+    burst = _insider_burst(conn, alert)
+    if burst is None:
+        return None  # the burst's first alert carries this one
+    parts = [p for p in (_insider_parts(conn, a) for a in burst) if p is not None]
+    # A filing whose own rows disagree on the price by 20× is a typo the
+    # stored flag missed (LOOP's $3.2B), not news: it stays on the dashboard.
+    parts = [p for p in parts if not stats.form4_prices_disagree(r["price_per_share"] for r in p["rows"])]
+    if not parts:
+        return None
+    lead = parts[0]["filing"]
+    symbol = lead["ticker"]
+    issuer = issuer_label(lead["issuer_name"]) or symbol or "a company"
+    if symbol and issuer != symbol:
+        where = f"{issuer} ({cashtag(symbol)})"
+    else:
+        where = cashtag(symbol) or issuer
+    noun = "buy" if side == "bought" else "sale"
+    if len(parts) == 1:
+        value = _insider_value(parts[0]["alert"])
+        what = f"{value} (shares × reported price)" if value else "shares; no price was reported"
+        head = [f"💼 Insider {noun} at {where}"]
+        items = [f"{_owner_labels([parts[0]['owners']])[0]} {side} {what}."]
+        tail = []
+    else:
+        parts.sort(key=lambda p: -(p["alert"]["volume_min_cents"] or 0))
+        head = [f"💼 {len(parts)} insider {noun}s at {where}"]
+        labels = _owner_labels([p["owners"] for p in parts])
+        items = [f"{label} · {_insider_value(p['alert']) or 'no price reported'}"
+                 for label, p in zip(labels, parts)]
+        values = [p["alert"]["volume_min_cents"] for p in parts]
+        tail = []
+        if all(v is not None and p["alert"]["volume_max_cents"] is not None for v, p in zip(values, parts)):
+            tail.append(f"{volume_text(sum(values), sum(values))} in all (shares × reported price).")
+    when = _insider_when(parts)
+    if when:
+        tail.append(when)
     if symbol and not _CIK_RE.fullmatch(symbol):
         url = _link(base, _ticker_path(symbol), "#insiders")
-    elif owners:
-        url = _link(base, f"/insiders/{telegram._slugify(owners[0]['name'] or '') or 'insider'}-{owners[0]['insider_cik']}")
+    elif parts[0]["owners"]:
+        owner = parts[0]["owners"][0]
+        url = _link(base, f"/insiders/{telegram._slugify(owner['name'] or '') or 'insider'}-{owner['insider_cik']}")
     else:
         url = _link(base, "/insiders")
-    return _fit(head, items, [], url)
-
-
-def _owner_text(owner) -> str:
-    roles = [
-        owner["officer_title"] or ("Officer" if owner["is_officer"] else None),
-        "Director" if owner["is_director"] else None,
-        "10% owner" if owner["is_ten_percent_owner"] else None,
-    ]
-    role = ", ".join(r for r in roles if r)
-    name = (owner["name"] or owner["insider_cik"]).strip()
-    return name + (f" ({role})" if role else "")
+    return _fit(head, items, tail, url)
 
 
 def _insider_value(alert) -> str | None:
@@ -324,6 +640,20 @@ def _insider_value(alert) -> str | None:
     return volume_text(lo, hi)
 
 
+def _known_people(conn, names: list[str]) -> list[bool]:
+    """Whether each named insider has ever filed as an officer or director:
+    only a person's name is turned to first-last."""
+    if not names:
+        return []
+    marks = ", ".join("?" for _ in names)
+    rows = conn.execute(
+        f"""SELECT i.name, MAX(o.officer_title IS NOT NULL OR o.is_officer = 1 OR o.is_director = 1) AS person
+            FROM insiders i JOIN insider_filing_owners o ON o.insider_cik = i.cik
+            WHERE i.name IN ({marks}) GROUP BY i.name""", names).fetchall()
+    found = {r["name"]: bool(r["person"]) for r in rows}
+    return [found.get(n, False) for n in names]
+
+
 def _insider_cluster_post(conn, alert, base: str) -> str | None:
     symbol, side = alert["ticker"], SIDE.get(alert["direction"] or "")
     if not symbol or not side:
@@ -331,16 +661,20 @@ def _insider_cluster_post(conn, alert, base: str) -> str | None:
     issuer = conn.execute(
         "SELECT issuer_name FROM insider_filings WHERE ticker = ? OR issuer_cik = ? "
         "ORDER BY filing_date DESC LIMIT 1", (symbol, symbol)).fetchone()
-    name = (issuer["issuer_name"].strip() if issuer and issuer["issuer_name"] else None)
+    name = issuer_label(issuer["issuer_name"]) if issuer else None
     plain = _CIK_RE.fullmatch(symbol) is not None
     where = name or symbol
     if not plain:
         where = f"{name} ({cashtag(symbol)})" if name else cashtag(symbol)
-    head = [f"🔥 {alert['politician_count']} insiders at {where} {side} within {alert['window_days']} days"]
+    n = alert["politician_count"]
+    head = [f"🔥 {n} insiders at {where} {side} within {alert['window_days']} days"]
+    names = [p.strip() for p in (alert["participants"] or "").split(",") if p.strip()]
+    # Only when the split gives the count: a fund's name can hold a comma.
+    items = [", ".join(person_names(names, _known_people(conn, names)))] if len(names) == n else []
     value = _insider_value(alert)
     tail = [f"{value} in all (shares × reported price)."] if value else []
     url = _link(base, "/insiders") if plain else _link(base, _ticker_path(symbol), "#insiders")
-    return _fit(head, [], tail, url)
+    return _fit(head, items, tail, url)
 
 
 # --- posting ------------------------------------------------------------------
@@ -353,8 +687,15 @@ class XError(Exception):
 
     @property
     def stops_run(self) -> bool:
-        """A rate limit or a rejected key fails every post alike."""
-        return self.status in (401, 403, 429) and "duplicate" not in str(self).lower()
+        """A rejected key, no API credits (402 "credits depleted": X bills the
+        API per use) or a rate limit fails every post alike."""
+        return self.status in (401, 402, 429)
+
+    @property
+    def rejected(self) -> bool:
+        """X refused this post's content (400, or 403 as for a second cashtag or
+        a duplicate): sending it again would be refused again, and billed."""
+        return self.status in (400, 403)
 
 
 @dataclass
@@ -422,13 +763,17 @@ def send_post(creds: Credentials, text: str, client: httpx.Client | None = None)
 class Result:
     posted: int = 0
     failed: int = 0
+    rejected: int = 0
     skipped: int = 0
+    held: int = 0
     left: int = 0
     stopped: str | None = None
     previews: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
-        out = f"{self.posted} posted, {self.failed} failed, {self.skipped} not for X, {self.left} left for the next run"
+        out = (f"{self.posted} posted, {self.failed} failed, {self.rejected} rejected by X, "
+               f"{self.skipped} not for X, {self.held} insider filings over the day's cap, "
+               f"{self.left} left for the next run")
         return out + (f"; stopped: {self.stopped}" if self.stopped else "")
 
 
@@ -456,19 +801,49 @@ def _record(conn, alert_id: int, status: str, text: str | None, post_id: str | N
     conn.commit()
 
 
+def _priority(alert) -> tuple:
+    """The order a run posts in: Congress before Form 4, a convergence before
+    a single filing, an insider purchase (the scarcer signal) before a sale,
+    the largest insider filing first, otherwise the oldest first."""
+    kind = alert["kind"]
+    if kind == stats.CLUSTER_KIND:
+        tier = 0
+    elif kind == stats.FILING_KIND or kind in _PER_TRADE_KINDS:
+        tier = 1
+    elif kind == stats.INSIDER_CLUSTER_KIND:
+        tier = 2
+    else:
+        tier = 3 if alert["direction"] == "buy" else 4
+    size = -(alert["volume_min_cents"] or 0) if kind == stats.INSIDER_FILING_KIND else 0
+    return (tier, size, alert["fired_at"], alert["id"])
+
+
+def _insider_filings_posted(conn: sqlite3.Connection, now: datetime) -> int:
+    """Insider filing posts made in the 24 hours before `now`."""
+    return conn.execute(
+        """SELECT COUNT(*) FROM x_posts x JOIN alerts a ON a.id = x.alert_id
+           WHERE a.kind = ? AND x.status = 'posted' AND x.updated_at >= ?""",
+        (stats.INSIDER_FILING_KIND, _iso(now - timedelta(hours=24)))).fetchone()[0]
+
+
 def sync(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
          send=send_post, now: datetime | None = None) -> Result:
-    """Post what is pending, oldest first, at most `x.max_per_run`. A dry run
-    composes the same posts and records nothing."""
+    """Post what is pending in priority order (`_priority`), at most
+    `x.max_per_run`, and at most `x.max_insider_filings_per_day` insider
+    filings in any 24 hours: one over the cap waits for a later run and is
+    left alone once it is `x.max_age_hours` old. A dry run composes the same
+    posts and records nothing."""
     result = Result()
     settings = config.x
+    now = now or datetime.now(timezone.utc)
     creds = Credentials.from_config(config)
     if creds is None and not dry_run:
         result.stopped = "X credentials not set (X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET)"
         return result
-    queue = pending(conn, settings.max_age_hours, now)
+    queue = sorted(pending(conn, settings.max_age_hours, now), key=_priority)
+    insider_room = settings.max_insider_filings_per_day - _insider_filings_posted(conn, now)
     for i, alert in enumerate(queue):
-        if result.posted + result.failed >= settings.max_per_run:
+        if result.posted + result.failed + result.rejected >= settings.max_per_run:
             result.left = len(queue) - i
             break
         text = compose(conn, alert, config)
@@ -477,6 +852,12 @@ def sync(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
             if not dry_run:
                 _record(conn, alert["id"], "skipped", None)
             continue
+        insider = alert["kind"] == stats.INSIDER_FILING_KIND
+        if insider and insider_room <= 0:
+            result.held += 1
+            continue
+        if insider:
+            insider_room -= 1
         if dry_run:
             result.previews.append(text)
             result.posted += 1
@@ -484,8 +865,11 @@ def sync(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
         try:
             post_id = send(creds, text)
         except XError as exc:
-            result.failed += 1
-            _record(conn, alert["id"], "failed", text, error=str(exc)[:300])
+            if exc.rejected:
+                result.rejected += 1
+            else:
+                result.failed += 1
+            _record(conn, alert["id"], "rejected" if exc.rejected else "failed", text, error=str(exc)[:300])
             log.warning("x: alert %s not posted: %s", alert["id"], exc)
             if exc.stops_run:
                 result.stopped = str(exc)[:160]
