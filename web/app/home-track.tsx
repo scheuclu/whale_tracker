@@ -9,6 +9,7 @@ import { MemberAvatar } from "./avatar";
 import { LIST_FOOT_LINK, ROW_LINK } from "./grouped-list";
 import { Quiet } from "./page-header";
 import { intervalText } from "./track-ui";
+import { RankFollow } from "./home-track-actions";
 import { TrackedLink } from "./tracked-link";
 import { PartyBadge } from "./ui";
 
@@ -132,18 +133,19 @@ function Figure({ clock, value, strong }: { clock: "trade" | "disclosure"; value
 }
 
 /*
- * Columns. On a phone and a narrow tablet, two lines: the member over the
- * plot, with the two figures stacked beside them (after the trade on the
- * first line, after disclosure on the second). From `md`, one line:
- * rank · member · plot · after the trade · after disclosure.
+ * Columns. On a phone and a narrow tablet: the member and the row's alert
+ * action on the first line, the plot under the name with the two figures
+ * stacked beside it (after the trade, then after disclosure). From `md`,
+ * one line: rank · member · plot · after the trade · after disclosure ·
+ * action.
  */
 const GRID =
-  "grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-3 md:grid-cols-[1.25rem_minmax(0,13rem)_minmax(0,1fr)_6.5rem_6.5rem] md:gap-x-4";
+  "grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-3 md:grid-cols-[1.25rem_minmax(0,13rem)_minmax(0,1fr)_6rem_6.5rem_6.75rem] md:gap-x-4";
 const MEMBER_CELL = "col-start-2 row-start-1";
-const SECOND_LINE = "row-start-2 mt-1.5 md:row-start-1 md:mt-0";
-const PLOT_CELL = `col-start-2 md:col-start-3 ${SECOND_LINE}`;
-const TRADE_CELL = "col-start-3 row-start-1 text-right md:col-start-4";
-const DISCLOSURE_CELL = `col-start-3 text-right md:col-start-5 ${SECOND_LINE}`;
+const ACTION_CELL = "col-start-3 row-start-1 justify-self-end md:col-start-6";
+const PLOT_CELL = "col-start-2 row-start-2 row-span-2 mt-2 md:col-start-3 md:row-start-1 md:row-span-1 md:mt-0";
+const TRADE_CELL = "col-start-3 row-start-2 mt-2 text-right md:col-start-4 md:row-start-1 md:mt-0";
+const DISCLOSURE_CELL = "col-start-3 row-start-3 text-right md:col-start-5 md:row-start-1";
 
 function rowLabel(r: TrackScoreRow): string {
   return (
@@ -157,6 +159,9 @@ function rowLabel(r: TrackScoreRow): string {
 /**
  * The glimpse itself: the top of the ranking at the default horizon, both
  * clocks, the base rate for context, and the caveats in one short caption.
+ * On the front page it answers "whom should I follow?": every ranked row
+ * carries its own way to an alert (`RankFollow`), so the ranking leads to
+ * one. It is the reason to care whom you follow, never advice.
  */
 export async function TrackGlimpse() {
   let board: TrackLeaderboard | null = null;
@@ -187,15 +192,22 @@ export async function TrackGlimpse() {
   ]);
 
   return (
-    <div className="tile overflow-hidden text-left" data-track-glimpse>
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 px-4 pt-5 sm:px-6 sm:pt-6">
-        <div>
-          <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-foreground">Track record</h2>
-          <p className="mt-0.5 text-[13px] text-muted-foreground">
-            Top {rows.length} of {plural(model.ranked, "member")} ranked · {HORIZON} trading days · against the S&amp;P
-            500
-          </p>
-        </div>
+    <section aria-labelledby="track-glimpse-title" className="text-left" data-track-glimpse>
+      <div className="mb-3.5 sm:mb-4">
+        <p className="apple-section-kicker mb-1.5">Track record</p>
+        <h2 id="track-glimpse-title" className="font-display text-[24px] font-bold leading-[1.12] tracking-[-0.025em] text-foreground sm:text-[28px]">
+          Pick who to follow
+        </h2>
+        <p className="mt-2 max-w-[62ch] text-[14px] leading-relaxed text-muted-foreground">
+          Members whose stock trades were followed by the biggest moves against the S&amp;P 500, measured from the
+          trade and again from the day it was disclosed. Follow any of them and you get an email when they file.
+        </p>
+      </div>
+    <div className="tile">
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 px-4 pt-4 sm:px-6 sm:pt-5">
+        <p className="text-[13px] font-medium text-ink-2">
+          Top {rows.length} of {plural(model.ranked, "member")} ranked · {HORIZON} trading days · against the S&amp;P 500
+        </p>
         {/* The legend in words, on a phone; from `md` the column heads carry it. */}
         <p className="flex items-center gap-4 text-[12px] text-ink-2 md:hidden">
           <span className="inline-flex items-center gap-1.5">
@@ -221,6 +233,7 @@ export async function TrackGlimpse() {
         <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap text-right" title="From the first close after the filing date: the earliest anyone else could have copied the trade">
           <ClockMark clock="disclosure" /> After disclosure
         </span>
+        <span className="text-right">Alerts</span>
       </div>
 
       <ol className="mt-3 md:mt-0">
@@ -240,6 +253,11 @@ export async function TrackGlimpse() {
               </TrackedLink>
               <PartyBadge party={r.party} />
             </span>
+            {r.bioguide_id ? (
+              <span className={ACTION_CELL}>
+                <RankFollow bioguideId={r.bioguide_id} name={r.member_name} rank={r.rank ?? i + 1} />
+              </span>
+            ) : null}
             <div className={PLOT_CELL}>
               <TwoClockPlot
                 trade={r.trade.score}
@@ -314,22 +332,26 @@ export async function TrackGlimpse() {
         </div>
       </div>
     </div>
+    </section>
   );
 }
 
-/** "24.2%": one decimal, the late card's own rounding (app/cards/late). */
+/** "27%": the late view's own rounding (app/rankings/late-view.tsx), one decimal under 10%. */
 function share(n: number, of: number): string {
-  return of ? `${((100 * n) / of).toFixed(1)}%` : "—";
+  if (!of) return "—";
+  const pct = (n / of) * 100;
+  return `${pct > 0 && pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`;
 }
 
 const COMPANION =
   "tile lift group flex flex-col px-6 py-6 text-left transition-colors sm:px-7 sm:py-7 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground";
 
 /**
- * The hook's two companions, each a door into its own ranking: the late
- * filers (counts only: a reporting fact, not an allegation, and no names on
- * the landing page) and the insiders' track record, which is ranked on its
- * own and never mixed with the members'.
+ * The track record's companions, each a door of its own: the late filers
+ * (counts only: a reporting fact, not an allegation, and no names on the
+ * landing page; the same measured denominators as /rankings?view=late, so
+ * transcribed dates stay out), the insiders' track record, which is ranked
+ * on its own and never mixed with the members', and the weekly recap.
  */
 export async function RankingCompanions() {
   const [late, totals, insider] = await Promise.all([
@@ -359,8 +381,9 @@ export async function RankingCompanions() {
           {late.late_trades.toLocaleString("en-US")}
         </span>
         <span className="mt-2 text-[15px] leading-snug text-ink-2">
-          trades disclosed after the {STOCK_ACT_DEADLINE_DAYS}-day deadline: {share(late.late_trades, late.trades)} of
-          all, from {totals.members_late} of {totals.members} members.
+          trades disclosed after the {STOCK_ACT_DEADLINE_DAYS}-day deadline: {share(late.late_trades, late.measured_trades)}{" "}
+          of the {late.measured_trades.toLocaleString("en-US")} with a measured delay, from {totals.members_late} of{" "}
+          {late.members_measured} members.
         </span>
         <span className="mt-1 text-[13px] text-muted-foreground">A reporting fact, not an allegation.</span>
         <span className="mt-auto inline-flex items-center gap-1 pt-4 text-[14px] font-medium text-foreground">
@@ -395,9 +418,32 @@ export async function RankingCompanions() {
       </TrackedLink>
     );
   }
-  if (!tiles.length) return null;
+  tiles.push(
+    <TrackedLink
+      key="weekly"
+      href="/weekly"
+      event={HOOK_EVENT}
+      props={{ target: "weekly", from: "companion" }}
+      className={COMPANION}
+    >
+      <span className="kicker">Weekly recap</span>
+      <span className="display mt-2 text-[28px] leading-[1.1] tracking-[-0.025em] text-foreground sm:text-[32px]">
+        The week, on one page
+      </span>
+      <span className="mt-2 text-[15px] leading-snug text-ink-2">
+        Who in Congress filed, what they bought and sold, and how long the paperwork took: one permanent page a week.
+      </span>
+      <span className="mt-auto inline-flex items-center gap-1 pt-4 text-[14px] font-medium text-foreground">
+        This week&rsquo;s recap
+        <ChevronRight aria-hidden className="size-4 transition-transform group-hover:translate-x-0.5" strokeWidth={2.25} />
+      </span>
+    </TrackedLink>
+  );
   return (
-    <section aria-label="More rankings" className={cn("grid gap-4", tiles.length > 1 && "sm:grid-cols-2")}>
+    <section
+      aria-label="More rankings"
+      className={cn("grid gap-4", tiles.length === 2 && "sm:grid-cols-2", tiles.length >= 3 && "md:grid-cols-3")}
+    >
       {tiles}
     </section>
   );

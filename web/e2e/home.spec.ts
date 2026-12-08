@@ -1,19 +1,33 @@
 import { expect, test, visit } from "./fixtures";
 
-test("the landing page leads with the track record and one next step", async ({ page }) => {
+test("the landing page leads with alerts: the sign-up, what it would have sent, then whom to follow", async ({ page }) => {
   await visit(page, "/");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Congress trades stocks. See what the stocks did next.");
-  // One primary call to action: the full ranking.
-  await expect(page.getByRole("link", { name: "See the full ranking" })).toHaveAttribute("href", "/rankings");
-  // The glimpse is the live ranking's top rows, in rank order, with both clocks on every row.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("When Congress trades, you’ll know.");
+  // The primary action is an address and nothing else, above the fold; X is the quieter alternative.
+  const signup = page.locator("[data-hero-signup='form']");
+  await expect(signup.getByLabel("Email address")).toBeInViewport();
+  await expect(signup.getByRole("button", { name: "Get alerts" })).toBeInViewport();
+  await expect(page.locator("[data-x-follow]")).toHaveAttribute("href", "https://x.com/fatcatwatching");
+
+  // The proof: the latest alerts from the log, each a link to its page, never a midpoint.
+  const alerts = page.locator("[data-home-alerts]");
+  await expect(alerts.getByRole("heading", { level: 2 })).toHaveText(/^What you’d have been told (this week|lately)$/);
+  const links = await alerts.locator("ol > li > a").evaluateAll((els) => els.map((e) => e.getAttribute("href") ?? ""));
+  expect(links.length).toBeGreaterThan(0);
+  for (const href of links) expect(href).toMatch(/^\/(members|tickers|alerts)/);
+  expect(await alerts.innerText()).not.toMatch(/\best\./);
+
+  // The ranking is the live ranking's top rows, in rank order, with both clocks on every row,
+  // and every row leads to an alert.
   const glimpse = page.locator("[data-track-glimpse]");
-  await expect(glimpse.getByRole("heading", { name: "Track record" })).toBeVisible();
+  await expect(glimpse.getByRole("heading", { name: "Pick who to follow" })).toBeVisible();
   const ranks = await glimpse.locator("[data-track-glimpse-row]").evaluateAll((rows) => rows.map((r) => Number(r.getAttribute("data-track-glimpse-row"))));
   expect(ranks.length).toBeGreaterThan(0);
   expect(ranks).toEqual(ranks.map((_, i) => i + 1));
   for (const label of await glimpse.locator("[data-track-glimpse-row] [role=img]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""))) {
     expect(label).toMatch(/after the trade .* after disclosure/);
   }
+  await expect(glimpse.getByRole("button", { name: /^Email me when .+ trades$/ })).toHaveCount(ranks.length);
   // Its words follow the track-record rules: a stock's move, never anyone's profit.
   const words = (await glimpse.innerText()).toLowerCase();
   for (const banned of ["best trader", "returns", "alpha"]) expect(words, banned).not.toContain(banned);

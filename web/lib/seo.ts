@@ -68,7 +68,7 @@ export function pageCard(path: string, alt: string): { og: Card; twitter: Card }
 export const entityCard = pageCard;
 
 const SITE_CARD_ALT =
-  "FatCat Watch — members of Congress ranked by how the stocks they traded moved against the S&P 500 afterwards, from the trade date and from the disclosure";
+  "FatCat Watch — free email alerts when members of Congress disclose stock trades, with company-insider clusters, late filers and a track record";
 
 /** The site-wide share card (app/opengraph-image.tsx, app/twitter-image.tsx). */
 const SITE_CARD = {

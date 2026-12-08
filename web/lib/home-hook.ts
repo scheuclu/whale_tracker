@@ -1,14 +1,21 @@
 /**
  * The site's hook, in one place: the landing page's headline and the
  * default share card (app/page.tsx, app/opengraph-image.tsx) say the same
- * thing. The track-record wording rules apply (lib/methodology.ts,
- * `track-record`): the stock's move after the trade, never anyone's profit,
- * returns, alpha or "best trader"; not advice; not evidence of wrongdoing.
+ * thing. The first impression is the alert (you will know when they
+ * trade); the track record is the reason to care whom you follow, below
+ * it. Its wording rules still apply wherever it is quoted
+ * (lib/methodology.ts, `track-record`): the stock's move after the trade,
+ * never anyone's profit, returns, alpha or "best trader"; not advice; not
+ * evidence of wrongdoing.
  */
 
-/** Two sentences: the second is set in the secondary grey. */
-export const HOOK_HEADLINE = ["Congress trades stocks.", "See what the stocks did next."] as const;
+/** Two lines: the second is set in the secondary grey. */
+export const HOOK_HEADLINE = ["When Congress trades,", "you’ll know."] as const;
 
-/** The line under the headline. */
+/** The line under the headline: what the email is, and what it costs. */
 export const HOOK_SUBLINE =
-  "We rank members of Congress by how the stocks they bought or sold moved against the S&P 500 afterwards: counted from the trade, and again from the day the public could see it.";
+  "One email the morning after a member of Congress discloses a stock trade, with a heads-up when several members or company insiders pile into the same stock. Free, no password.";
+
+/** The public X account that posts the alert log (src/whale/xpost.py). */
+export const X_ACCOUNT = "@fatcatwatching";
+export const X_ACCOUNT_URL = "https://x.com/fatcatwatching";

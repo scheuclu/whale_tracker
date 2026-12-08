@@ -20,11 +20,11 @@ export const HERO_ART_ALT =
 
 /**
  * The slot's rendered width at each breakpoint, mirroring the hero grid in
- * app/page.tsx (18rem on a phone, 26rem stacked on a tablet, the 28rem
+ * app/page.tsx (18rem on a phone, 26rem stacked on a tablet, the 27rem
  * column beside the headline from `lg`). Keep the two in step: a `sizes`
  * wider than the slot sends bytes nobody sees.
  */
-const SIZES = "(min-width: 1024px) 28rem, (min-width: 640px) 26rem, 18rem";
+const SIZES = "(min-width: 1024px) 27rem, (min-width: 640px) 26rem, 18rem";
 
 export function HeroArt({ className }: { className?: string }) {
   return (

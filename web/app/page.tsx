@@ -3,7 +3,6 @@ import { Bell, Mail, Star, Users } from "lucide-react";
 import { getFilingSpan } from "@/lib/entities";
 import { getInsiderTotals, getInsiderTrades, type InsiderTradeRow } from "@/lib/insider-queries";
 import { getConsensusTickers, getPipeline, getTransactions, type TransactionRow } from "@/lib/queries";
-import { getTrackLeaderboard } from "@/lib/track-queries";
 import { assetLabel } from "@/lib/asset-label";
 import { insiderIssuerHref, memberHref, memberLabel, relativeTime, shortDate, tickerHref, usd } from "@/lib/format";
 import { pageMetadata } from "@/lib/seo";
@@ -11,46 +10,49 @@ import { datasetLd, organizationLd, websiteLd } from "@/lib/structured-data";
 import { plural } from "@/lib/site";
 import { JsonLd } from "./json-ld";
 import { Card, DivergingSplit, SectionTitle } from "./charts";
-import { ActionBadge, Amount, BUTTON, BUTTON_PRIMARY, MoneyText, PartyBadge, TickerChip } from "./ui";
+import { ActionBadge, Amount, BUTTON, MoneyText, PartyBadge, TickerChip } from "./ui";
 import { MemberAvatar } from "./avatar";
 import { GroupedList, LIST_FOOT_LINK, ROW_LINK } from "./grouped-list";
 import { LiveRelativeTime } from "./live-relative-time";
-import { HOOK_EVENT, RankingCompanions, TrackGlimpse } from "./home-track";
+import { RankingCompanions, TrackGlimpse } from "./home-track";
+import { AlertsThisWeek } from "./home-alerts";
+import { HeroSignup } from "./hero-signup";
+import { TelegramChannelLink } from "./telegram-channel-link";
 import { TrackedLink } from "./tracked-link";
-import { HOOK_HEADLINE, HOOK_SUBLINE } from "@/lib/home-hook";
-import { SignalsAndConvergence } from "./signals";
+import { HOOK_HEADLINE, HOOK_SUBLINE, X_ACCOUNT, X_ACCOUNT_URL } from "@/lib/home-hook";
+import { BothSidesSection } from "./signals";
 import { AlertsCta } from "./account-client";
 import { Quiet } from "./page-header";
 import { ChevronRight } from "lucide-react";
 import { HeroArt } from "./hero-art";
 
 /**
- * The landing page, built around the one thing the site measures that
- * others do not: the track record. The hero states it, shows the top of the
- * live ranking with both clocks (from the trade, from the disclosure) and
- * offers one next step, the full ranking; its companions (late filers, the
- * insiders' own ranking) follow. Then the evidence as filed: both sources
- * side by side (never summed), what is happening now, where members agree,
- * and how alerts reach you. The live feed itself is `/feed`.
+ * The landing page. First impression: this site tells you when Congress
+ * (and company insiders) trade, and you can have that as an email, free, in
+ * seconds. So the hero is the alert sign-up (an address and nothing else,
+ * `HeroSignup`), with the Telegram channel and the X feed as quieter
+ * alternatives; under it, the proof that alerts happen (the latest from the
+ * alert log); then the track record, reframed as the reason to care whom
+ * you follow, each row with its own "Email me"; then late filers, the
+ * insiders' ranking, the weekly recap; then the data as filed. The live feed
+ * itself is `/feed`.
  */
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
   // Counts only: a share preview has no room for a range's caveat.
-  let ranked = "Members of Congress";
-  let filed = "every STOCK Act trade";
+  let filed = "Every disclosed trade";
   try {
-    const [board, p] = await Promise.all([getTrackLeaderboard(90), getPipeline()]);
-    if (board.available && board.model.trade?.ranked) ranked = `${board.model.trade.ranked.toLocaleString("en-US")} members of Congress`;
-    filed = `${p.totals.transactions.toLocaleString("en-US")} STOCK Act trades`;
+    const p = await getPipeline();
+    filed = `${p.totals.transactions.toLocaleString("en-US")} disclosed trades by ${p.totals.members.toLocaleString("en-US")} members`;
   } catch {
     /* generic copy */
   }
   return pageMetadata({
-    title: "FatCat Watch: Congress's stock trades and what the stocks did next",
+    title: "FatCat Watch: free alerts when Congress trades stocks",
     absoluteTitle: true,
-    description: `${ranked} ranked by how the stocks they traded moved against the S&P 500 afterwards, from the trade date and from the disclosure. Plus ${filed} and SEC Form 4 insider trades as filed, with free alerts. Not advice.`,
+    description: `Free email alerts when members of Congress disclose stock trades: one email the morning after, plus a heads-up when several members or company insiders trade the same stock. ${filed} under the STOCK Act, SEC Form 4 insider trades, late filers and a track record, all as filed.`,
     path: "/",
   });
 }
@@ -84,10 +86,12 @@ export default async function HomePage() {
   ]);
 
   return (
-    <div className="space-y-16 sm:space-y-24">
+    <div className="space-y-16 sm:space-y-20">
       <SiteStructuredData />
+      <Hero updatedAt={pipeline?.lastUpdated ?? null} />
+      <AlertsThisWeek />
       <div className="space-y-5 sm:space-y-6">
-        <Hero updatedAt={pipeline?.lastUpdated ?? null} />
+        <TrackGlimpse />
         <RankingCompanions />
       </div>
       <AsFiled
@@ -96,7 +100,7 @@ export default async function HomePage() {
         insiderTrades={insiderTotals?.trades ?? null}
         issuers={insiderTotals?.issuers ?? null}
       />
-      <SignalsAndConvergence />
+      <BothSidesSection />
       <Consensus />
       <HowAlertsWork />
     </div>
@@ -106,55 +110,68 @@ export default async function HomePage() {
 /* ------------------------------------------------------------------ hero */
 
 /**
- * The hook: what the site tells you that others do not, the art that
- * catches the eye beside it, one next step, and the top of the live ranking
- * right under them.
+ * The hook: you will know when they trade, and the box that makes it so,
+ * beside the art that catches the eye.
  *
- * From `lg` the words and the art share one row (words left, art right),
- * so the glimpse starts high enough to be seen on a 1280×900 screen
- * without scrolling. Below `lg` they stack, the art first: on a phone it is
- * what catches the eye, and the words follow above the fold. The DOM keeps
- * the words first, so the h1 still leads for a screen reader. The art sits
- * outside every reveal wrapper: first-load content is never held at
- * opacity 0 (CLAUDE.md, the page-in fade).
+ * From `lg` the words and the art share one row (words left, art right).
+ * Below `lg` they stack, the art first: on a phone it is what catches the
+ * eye, and the headline, the box and the alternatives follow above the
+ * fold. The DOM keeps the words first, so the h1 still leads for a screen
+ * reader. The art sits outside every reveal wrapper: first-load content is
+ * never held at opacity 0 (CLAUDE.md, the page-in fade).
  */
 function Hero({ updatedAt }: { updatedAt: string | null }) {
   return (
     <section className="pt-1 sm:pt-2">
-      <div className="grid items-center gap-5 sm:gap-7 lg:grid-cols-[minmax(0,1fr)_28rem] lg:gap-10">
+      <div className="grid items-center gap-5 sm:gap-7 lg:grid-cols-[minmax(0,1fr)_27rem] lg:gap-10">
         <div className="apple-headline-reveal text-center lg:text-left">
           <p className="inline-flex items-center gap-2 rounded-full bg-fill/85 px-3 py-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             <span className="size-1.5 rounded-full bg-ok motion-safe:animate-pulse" aria-hidden />
             Updated <LiveRelativeTime iso={updatedAt} initial={relativeTime(updatedAt)} />
           </p>
-          <h1 className="mx-auto mt-4 max-w-[20ch] text-balance text-[38px] font-bold leading-[1.05] tracking-[-0.035em] text-foreground sm:mt-5 sm:text-[56px] lg:mx-0 lg:max-w-none lg:text-[46px] xl:text-[50px]">
+          <h1 className="mx-auto mt-4 max-w-[20ch] text-balance text-[40px] font-bold leading-[1.04] tracking-[-0.035em] text-foreground sm:mt-5 sm:text-[58px] lg:mx-0 lg:max-w-none lg:text-[46px] xl:text-[50px]">
             <span className="block">{HOOK_HEADLINE[0]}</span>{" "}
             <span className="block text-muted-foreground">{HOOK_HEADLINE[1]}</span>
           </h1>
-          <p className="mx-auto mt-4 max-w-[36rem] text-pretty text-[17px] leading-relaxed text-ink-2 sm:mt-5 sm:text-[19px] lg:mx-0">
+          <p className="mx-auto mt-4 max-w-[34rem] text-pretty text-[17px] leading-relaxed text-ink-2 sm:mt-5 sm:text-[19px] lg:mx-0">
             {HOOK_SUBLINE}
           </p>
-          <div className="mt-6 flex justify-center sm:mt-7 lg:justify-start">
-            <TrackedLink
-              href="/rankings"
-              event={HOOK_EVENT}
-              props={{ target: "rankings", from: "hero" }}
-              className={`${BUTTON_PRIMARY} h-11 px-6 text-[15px]`}
-            >
-              See the full ranking
-              <ChevronRight aria-hidden className="-mr-1 size-4" strokeWidth={2.25} />
-            </TrackedLink>
-          </div>
+          <HeroSignup className="mx-auto mt-6 sm:mt-7 lg:mx-0" />
+          <FollowAlong />
         </div>
         {/* The slot widths here are HeroArt's `sizes`: keep them in step. */}
         <figure className="order-first mx-auto w-full max-w-[18rem] sm:max-w-[26rem] lg:order-none lg:max-w-none">
           <HeroArt className="h-auto w-full" />
         </figure>
       </div>
-      <div className="mt-9 sm:mt-12">
-        <TrackGlimpse />
-      </div>
     </section>
+  );
+}
+
+/**
+ * The quieter ways to the same alerts, no address needed: the public
+ * Telegram channel (only where one is configured) and the X account that
+ * posts the alert log.
+ */
+function FollowAlong() {
+  return (
+    <p className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[13px] text-muted-foreground lg:justify-start">
+      <span>Or follow along:</span>
+      <TelegramChannelLink from="home_hero" variant="inline">
+        Telegram channel
+      </TelegramChannelLink>
+      <TrackedLink
+        href={X_ACCOUNT_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        event="x_follow_click"
+        props={{ from: "home_hero" }}
+        data-x-follow
+        className="inline-flex items-center gap-1 font-medium text-ink-2 hover:text-foreground"
+      >
+        {X_ACCOUNT} on X
+      </TrackedLink>
+    </p>
   );
 }
 
