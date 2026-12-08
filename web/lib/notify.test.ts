@@ -1,6 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
+import {
+  confirmedEvent,
+  eventHeaders,
+  linkOpenedEvent,
+  serverEventsEnabled,
+  setServerEventSink,
+  trackServerEvent,
+} from "./analytics-server.ts";
 import { readLogin, readLoginToken, signLoginToken, withSignedInFlag } from "./auth.ts";
 import {
   EMAIL_LIMITS_PATH,
@@ -15,10 +23,15 @@ import { followConfirmPage } from "./follow-confirm.ts";
 import { decodeFollow, encodeFollow, followLists, parseFollowTarget, type FollowTarget } from "./notify.ts";
 import {
   createMemorySubscriptionBackend,
+  deleteSubscription,
   getSubscription,
+  markDigestSent,
+  parseStoredSubscription,
   receivesDigest,
   signInAccount,
   stopEmails,
+  updateAccountWatch,
+  upsertSubscription,
 } from "./subscription-store.ts";
 import { emailSubscriberKey } from "./subscription-token.ts";
 
@@ -103,7 +116,8 @@ describe("confirming", () => {
     assert.equal(sub.emailAlerts, false);
     // Confirming an "Email me" box was a request to be emailed.
     sub = await signInAccount(backend, SECRET, "reader@example.com", followLists(PELOSI), new Date(), {
-      turnOnEmails: true,
+      method: "email",
+      notifyMe: PELOSI,
     });
     assert.equal(sub.emailAlerts, true);
     assert.deepEqual(sub.members, ["P000197"]);
@@ -117,10 +131,120 @@ describe("confirming", () => {
   it("a new address becomes a verified account that gets the digest", async () => {
     const backend = createMemorySubscriptionBackend();
     const sub = await signInAccount(backend, SECRET, "new@example.com", followLists(PELOSI), new Date(), {
-      turnOnEmails: true,
+      method: "email",
+      notifyMe: PELOSI,
     });
     assert.equal(sub.verified, true);
     assert.ok(receivesDigest(sub));
+  });
+});
+
+describe("how an account came to be", () => {
+  const T1 = new Date("2026-12-08T10:00:00.000Z");
+  const T2 = new Date("2026-12-09T10:00:00.000Z");
+  const T3 = new Date("2026-12-10T10:00:00.000Z");
+  const NVDA: FollowTarget = { kind: "ticker", id: "NVDA" };
+  const box = (follow: FollowTarget) => ({ method: "email" as const, notifyMe: follow });
+
+  it("the box's account says so, once, whatever happens to it later", async () => {
+    const backend = createMemorySubscriptionBackend();
+    const created = await signInAccount(backend, SECRET, "r@example.com", followLists(PELOSI), T1, box(PELOSI));
+    const origin = { via: "notify_me", at: T1.toISOString(), follow: "member:P000197" };
+    assert.deepEqual(created.origin, origin);
+    assert.equal(created.notifyMeLater, undefined);
+    assert.deepEqual(confirmedEvent(PELOSI, created), ["notify_me_confirmed", { kind: "member", account: "new" }]);
+
+    // Later sign-ins, another box, every other kind of write: the record keeps it.
+    await signInAccount(backend, SECRET, "r@example.com", {}, T2, { method: "google" });
+    const again = await signInAccount(backend, SECRET, "r@example.com", followLists(NVDA), T3, box(NVDA));
+    assert.deepEqual(confirmedEvent(NVDA, again), ["notify_me_confirmed", { kind: "ticker", account: "existing" }]);
+    await updateAccountWatch(backend, SECRET, "r@example.com", { remove: { members: ["P000197"] } });
+    await stopEmails(backend, SECRET, "r@example.com");
+    await markDigestSent(backend, SECRET, "r@example.com", "2026-12-10");
+    await upsertSubscription(backend, SECRET, { email: "r@example.com", clusters: true });
+    const stored = await getSubscription(backend, SECRET, "r@example.com");
+    assert.deepEqual(stored?.origin, origin);
+    assert.equal(stored?.notifyMeLater, undefined);
+  });
+
+  it("an existing account's first use of the box is noted apart, once", async () => {
+    const backend = createMemorySubscriptionBackend();
+    const google = await signInAccount(backend, SECRET, "g@example.com", {}, T1, { method: "google" });
+    assert.deepEqual(google.origin, { via: "google", at: T1.toISOString() });
+    await signInAccount(backend, SECRET, "g@example.com", followLists(PELOSI), T2, box(PELOSI));
+    await signInAccount(backend, SECRET, "g@example.com", followLists(NVDA), T3, box(NVDA));
+    const stored = await getSubscription(backend, SECRET, "g@example.com");
+    assert.deepEqual(stored?.origin, { via: "google", at: T1.toISOString() });
+    assert.deepEqual(stored?.notifyMeLater, { at: T2.toISOString(), follow: "member:P000197" });
+  });
+
+  it("a record from before the field stays unknown, and gains only the later note", async () => {
+    const backend = createMemorySubscriptionBackend();
+    const old = await upsertSubscription(backend, SECRET, { email: "old@example.com", tickers: ["MSFT"] });
+    assert.equal(old.origin, undefined);
+    const sub = await signInAccount(backend, SECRET, "old@example.com", followLists(PELOSI), T2, box(PELOSI));
+    assert.equal(sub.origin, undefined);
+    assert.deepEqual(sub.notifyMeLater, { at: T2.toISOString(), follow: "member:P000197" });
+  });
+
+  it("garbage in the stored fields is dropped rather than shown", () => {
+    const base = { v: 1, id: "a".repeat(32), email: "x@example.com", verified: true, createdAt: "2026-12-08T10:00:00Z", updatedAt: "2026-12-08T10:00:00Z" };
+    const parsed = parseStoredSubscription(JSON.stringify({
+      ...base,
+      origin: { via: "notify_me", at: "2026-12-08T10:00:00Z", follow: "member:<script>" },
+      notifyMeLater: { at: "yesterday", follow: "ticker:NVDA" },
+    }));
+    assert.deepEqual(parsed?.origin, { via: "notify_me", at: "2026-12-08T10:00:00Z" });
+    assert.equal(parsed?.notifyMeLater, undefined);
+    assert.equal(parseStoredSubscription(JSON.stringify({ ...base, origin: { via: "spam", at: "2026-12-08T10:00:00Z" } }))?.origin, undefined);
+  });
+
+  it("deleting the account removes it all", async () => {
+    const backend = createMemorySubscriptionBackend();
+    await signInAccount(backend, SECRET, "d@example.com", followLists(PELOSI), T1, box(PELOSI));
+    await deleteSubscription(backend, SECRET, "d@example.com");
+    assert.equal(await getSubscription(backend, SECRET, "d@example.com"), null);
+    assert.deepEqual(await backend.list("subscriptions/"), []);
+  });
+});
+
+describe("server-side events", () => {
+  const req = new Request("https://www.fatcatwatch.com/api/auth/email/callback", {
+    method: "POST",
+    headers: { "user-agent": "UA/1", "x-forwarded-for": "203.0.113.9", cookie: "fcw_session=secret-session" },
+  });
+
+  it("carry the browser and place, never the session cookie", () => {
+    assert.deepEqual(eventHeaders(req), { "user-agent": "UA/1", "x-forwarded-for": "203.0.113.9" });
+  });
+
+  it("name the step and the kind, and an expired link as such", () => {
+    assert.deepEqual(linkOpenedEvent(PELOSI, true), ["notify_me_link_opened", { kind: "member", valid: true }]);
+    assert.deepEqual(linkOpenedEvent(null, false), ["notify_me_link_opened", { kind: "unknown", valid: false }]);
+  });
+
+  it("go to the sink in tests, nowhere off production, and never throw", async () => {
+    const seen: unknown[] = [];
+    setServerEventSink(async (name, props, headers) => {
+      seen.push([name, props, headers]);
+    });
+    try {
+      await trackServerEvent(...linkOpenedEvent(PELOSI, true), req);
+      assert.deepEqual(seen, [["notify_me_link_opened", { kind: "member", valid: true }, eventHeaders(req)]]);
+      setServerEventSink(async () => {
+        throw new Error("analytics down");
+      });
+      await trackServerEvent("notify_me_confirmed", { kind: "member" }, req); // resolves
+    } finally {
+      setServerEventSink(null);
+    }
+    assert.equal(serverEventsEnabled({}), false);
+    assert.equal(serverEventsEnabled({ VERCEL_ENV: "preview" }), false);
+    assert.equal(serverEventsEnabled({ VERCEL_ENV: "production" }), true);
+    // Off production nothing is sent and nothing is set.
+    const before = process.env.VERCEL_WEB_ANALYTICS_ENDPOINT;
+    await trackServerEvent("notify_me_confirmed", { kind: "member" }, req, {});
+    assert.equal(process.env.VERCEL_WEB_ANALYTICS_ENDPOINT, before);
   });
 
   it("the confirm page posts the token back rather than confirming on the GET", () => {

@@ -1,3 +1,4 @@
+import { confirmedEvent, linkOpenedEvent, trackServerEvent } from "@/lib/analytics-server";
 import { isSameOrigin, NO_STORE, readLogin, safeNextPath } from "@/lib/auth";
 import { authBackend, completeSignIn, signInError } from "@/lib/auth-routes";
 import { followConfirmPage } from "@/lib/follow-confirm";
@@ -47,6 +48,14 @@ export async function POST(req: Request) {
 
   const token = form.get("token");
   const login = readLogin(typeof token === "string" ? token : null, auth.secret);
+  // Counted here, on the post a browser makes, not on the GET a mail scanner
+  // makes too; and from the server, since the page lives for a moment only
+  // (lib/analytics-server.ts). The token stays out of the event: it is in the
+  // form body, and this URL carries no query.
+  await trackServerEvent(...linkOpenedEvent(login?.follow ?? null, login !== null), req);
   if (!login) return signInError(req, "expired", next);
-  return completeSignIn(req, login.email, "email", next, login.follow);
+  const follow = login.follow;
+  return completeSignIn(req, login.email, "email", next, follow, async (sub) => {
+    if (follow) await trackServerEvent(...confirmedEvent(follow, sub), req);
+  });
 }

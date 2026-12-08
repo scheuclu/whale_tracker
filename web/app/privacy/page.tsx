@@ -72,7 +72,10 @@ const SECTIONS: LegalSection[] = [
           insider&apos;s page asks only for your address. We email it a link to confirm, which works for an
           hour. Opening it creates your account (or signs you in to it) with that follow, and switches the daily
           digest on, even if you had unsubscribed before, since that is what you asked for. Nothing about the
-          address is stored, and nothing more is sent, unless the link is opened.
+          address is stored, and nothing more is sent, unless the link is opened. The confirmation page lasts only
+          a moment, so our server counts its two steps (the link opened, the follow confirmed) in the page-view
+          counts above itself: with the kind of page (member, stock or insider) and whether the account is new,
+          plus the browser and approximate location a page view records, and never your address.
         </p>
         <p>For an account we store, in private storage that is not publicly accessible:</p>
         <ul>
@@ -83,6 +86,10 @@ const SECTIONS: LegalSection[] = [
             the date of the last digest we sent;
           </li>
           <li>when the account was created and last changed;</li>
+          <li>
+            how it was created (with Google, an email link, or the &ldquo;Email me&rdquo; box, with the page that box
+            was on) and, if an existing account first used the box later, when and on which page;
+          </li>
           <li>if you use the chat, today&apos;s message and token count (see below).</li>
         </ul>
         <p>

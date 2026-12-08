@@ -156,15 +156,16 @@ async function api(path: string, init?: RequestInit): Promise<{ account?: Accoun
 /**
  * Reads `?signed_in=<method>` left by the sign-in redirect, counts it, and
  * tidies the URL. `notify=<kind>` rides along when the link confirmed an
- * "Email me" box (app/notify-me.tsx).
+ * "Email me" box (app/notify-me.tsx): the browser's view of the same moment
+ * the server counts as `notify_me_confirmed` (lib/analytics-server.ts).
+ * Sent while the page starts up, so `trackEvent`'s queue is what keeps it.
  */
 function consumeSignedInFlag(): void {
   const url = new URL(window.location.href);
   const method = url.searchParams.get("signed_in");
   if (!method) return;
   const notify = url.searchParams.get("notify");
-  trackEvent("sign_in_complete", { method, ...(notify ? { via: "notify_me" } : {}) });
-  if (notify) trackEvent("notify_me_confirmed", { kind: notify });
+  trackEvent("sign_in_complete", { method, ...(notify ? { via: "notify_me", kind: notify } : {}) });
   url.searchParams.delete("signed_in");
   url.searchParams.delete("notify");
   window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);

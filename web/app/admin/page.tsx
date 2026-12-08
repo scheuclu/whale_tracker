@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { isAdminEmail, sortAccounts, summarizeAccounts, type FollowCount } from "@/lib/admin";
+import { accountSource, isAdminEmail, sortAccounts, summarizeAccounts, type FollowCount } from "@/lib/admin";
 import { getFollowNames } from "@/lib/admin-queries";
 import { googleCredentials, readSession, SESSION_COOKIE } from "@/lib/auth";
 import { resendConfigured } from "@/lib/email-digest";
@@ -100,9 +100,11 @@ export default async function AdminPage() {
   }
 
   const s = summarizeAccounts(accounts, new Date(), WEEKS);
+  // The box's first follow is named even if it has since been unfollowed.
+  const boxFollows = accounts.map((a) => accountSource(a).follow).filter((f) => f !== null);
   const names = await getFollowNames(
-    s.members.map((m) => m.id),
-    s.insiders.map((i) => i.id)
+    [...s.members.map((m) => m.id), ...boxFollows.filter((f) => f.kind === "member").map((f) => f.id)],
+    [...s.insiders.map((i) => i.id), ...boxFollows.filter((f) => f.kind === "insider").map((f) => f.id)]
   ).catch(() => ({ members: new Map<string, string>(), insiders: new Map<string, string>() }));
   const weeks = s.signupsByWeek.map((w) => ({ ...w, label: weekLabel(w.week) }));
   const chat = chatConfig();
@@ -115,7 +117,7 @@ export default async function AdminPage() {
         title="Accounts"
         subtitle="Who signed up, and what each account follows and gets by email. Read from the account store on every load."
       >
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <StatTile label="Accounts" value={String(s.total)} hint={`${s.verified} confirmed`} />
           <StatTile label="New, last 7 days" value={String(s.newLast7Days)} hint={`${s.newLast30Days} in the last 30 days`} />
           <StatTile label="Get the digest" value={String(s.receivingDigest)} hint={`${s.unsubscribed} unsubscribed`} />
@@ -124,6 +126,13 @@ export default async function AdminPage() {
             value={String(s.followingSomething)}
             hint={`${s.clusters} cluster alerts · ${s.weeklyDigest} weekly`}
           />
+          <div data-admin-notify-me>
+            <StatTile
+              label="Via “Email me”"
+              value={String(s.viaNotifyMe)}
+              hint={`${s.viaNotifyMeDigest} get the digest · ${s.notifyMeLater} existing used it`}
+            />
+          </div>
         </div>
       </PageHeader>
 
@@ -162,13 +171,13 @@ export default async function AdminPage() {
               key: w.week,
               label: w.label,
               value: w.signups,
-              valueLabel: plural(w.signups, "signup"),
+              valueLabel: plural(w.signups, "signup") + (w.viaNotifyMe ? ` · ${w.viaNotifyMe} via Email me` : ""),
             }))}
           />
           <DataTable
             caption={`Accounts created per week, last ${WEEKS} weeks`}
-            columns={["Week of", "Signups"]}
-            rows={weeks.map((w) => [w.label, w.signups])}
+            columns={["Week of", "Signups", "Via “Email me”"]}
+            rows={weeks.map((w) => [w.label, w.signups, w.viaNotifyMe])}
           />
         </Card>
       </section>
@@ -284,6 +293,7 @@ function AccountItem({
         digest {a.lastSentDate ? shortDate(a.lastSentDate) : "never"} · cluster alerts {a.clusters ? "on" : "off"} ·
         weekly roundup {a.weeklyDigest ? "on" : "off"}
       </p>
+      <SourceLine a={a} names={names} />
       {nothing ? (
         <p className="text-[13px] text-muted-foreground">Follows nothing yet.</p>
       ) : (
@@ -306,6 +316,41 @@ function AccountItem({
         </dl>
       )}
     </li>
+  );
+}
+
+/** How the account came to be (lib/admin.ts `accountSource`): the "Email me" box and its first follow, or the sign-in. */
+function SourceLine({
+  a,
+  names,
+}: {
+  a: StoredSubscription;
+  names: { members: Map<string, string>; insiders: Map<string, string> };
+}) {
+  const src = accountSource(a);
+  const f = src.follow;
+  const what = !f
+    ? null
+    : f.kind === "member"
+      ? <a href={memberHref(names.members.get(f.id) ?? f.id, f.id)} className="hover:underline">{names.members.get(f.id) ?? f.id}</a>
+      : f.kind === "ticker"
+        ? <a href={tickerHref(f.id)} className="font-mono hover:underline">{f.id}</a>
+        : <a href={insiderHref(names.insiders.get(f.id), f.id)} className="hover:underline">{names.insiders.get(f.id) ?? `CIK ${f.id}`}</a>;
+  const when = src.at ? shortDate(src.at.slice(0, 10)) : null;
+  return (
+    <p data-admin-source={src.kind} className="text-[13px] text-muted-foreground">
+      {src.kind === "notify_me" ? (
+        <>
+          <span className="font-medium text-ink-2">Came through “Email me”</span> on {what}&rsquo;s page, {when}
+        </>
+      ) : src.kind === "notify_me_later" ? (
+        <>Existing account; first used “Email me” on {what}&rsquo;s page, {when}</>
+      ) : src.kind === "unknown" ? (
+        <>Signed up before the route was recorded</>
+      ) : (
+        <>Signed up with {src.kind === "google" ? "Google" : "an email link"}</>
+      )}
+    </p>
   );
 }
 

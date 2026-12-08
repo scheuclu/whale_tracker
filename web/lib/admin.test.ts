@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { adminEmails, isAdminEmail, sortAccounts, summarizeAccounts } from "./admin.ts";
+import { accountSource, adminEmails, isAdminEmail, sortAccounts, summarizeAccounts } from "./admin.ts";
 import {
   createMemorySubscriptionBackend,
   listAllSubscriptions,
@@ -84,11 +84,34 @@ describe("summarizeAccounts", () => {
     assert.equal(s.newLast30Days, 5); // and d
     // e (June) is before the four weeks shown and counts in none.
     assert.deepEqual(s.signupsByWeek, [
-      { week: "2026-10-05", signups: 1 }, // d, on Saturday 10-10
-      { week: "2026-10-12", signups: 0 },
-      { week: "2026-10-19", signups: 1 }, // c, one second before Monday
-      { week: "2026-10-26", signups: 3 }, // a, b (Monday 00:00), f
+      { week: "2026-10-05", signups: 1, viaNotifyMe: 0 }, // d, on Saturday 10-10
+      { week: "2026-10-12", signups: 0, viaNotifyMe: 0 },
+      { week: "2026-10-19", signups: 1, viaNotifyMe: 0 }, // c, one second before Monday
+      { week: "2026-10-26", signups: 3, viaNotifyMe: 0 }, // a, b (Monday 00:00), f
     ]);
+  });
+
+  it("counts the accounts the Email me box created, apart from those that used it later", () => {
+    const box = (email: string, createdAt: string, over: Partial<StoredSubscription> = {}) =>
+      account({ email, createdAt, members: ["P000197"], origin: { via: "notify_me", at: createdAt, follow: "member:P000197" }, ...over });
+    const withBox = [
+      ...accounts,
+      box("g@example.com", "2026-10-30T10:00:00Z"),
+      box("h@example.com", "2026-10-20T10:00:00Z", { emailAlerts: false }),
+      account({ email: "i@example.com", createdAt: "2026-10-27T10:00:00Z", origin: { via: "google", at: "2026-10-27T10:00:00Z" },
+        tickers: ["NVDA"], notifyMeLater: { at: "2026-10-30T11:00:00Z", follow: "ticker:NVDA" } }),
+    ];
+    const t = summarizeAccounts(withBox, now, 4);
+    assert.equal(t.viaNotifyMe, 2);
+    assert.equal(t.viaNotifyMeDigest, 1); // h unsubscribed since
+    assert.equal(t.notifyMeLater, 1);
+    assert.deepEqual(
+      t.signupsByWeek.map((w) => [w.week, w.signups, w.viaNotifyMe]),
+      [["2026-10-05", 1, 0], ["2026-10-12", 0, 0], ["2026-10-19", 2, 1], ["2026-10-26", 5, 1]]
+    );
+    assert.deepEqual(accountSource(withBox.at(-3)!), { kind: "notify_me", at: "2026-10-30T10:00:00Z", follow: { kind: "member", id: "P000197" } });
+    assert.deepEqual(accountSource(withBox.at(-1)!), { kind: "notify_me_later", at: "2026-10-30T11:00:00Z", follow: { kind: "ticker", id: "NVDA" } });
+    assert.deepEqual(accountSource(accounts[0]), { kind: "unknown", at: null, follow: null });
   });
 
   it("ranks follows by followers, then id", () => {

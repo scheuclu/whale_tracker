@@ -12,6 +12,20 @@ const SECRET = process.env.ALERTS_SECRET?.trim();
 const MEMORY = process.env.WHALE_TEST_MEMORY_STORE === "1" && !!SECRET && SECRET.length >= 16;
 const PELOSI = "/members/nancy-pelosi-p000197";
 
+/**
+ * Custom events the page handed to Web Analytics. Off Vercel the analytics
+ * script is a 404, so `window.va` stays the SDK's queue and every event the
+ * page sent waits in `window.vaq`: the same queue the script drains on
+ * Vercel (`lib/analytics.ts`).
+ */
+async function sentEvents(page: import("@playwright/test").Page) {
+  return page.evaluate(() =>
+    ((window as unknown as { vaq?: unknown[][] }).vaq ?? [])
+      .filter((p) => p[0] === "event")
+      .map((p) => p[1] as { name: string; data?: Record<string, unknown> })
+  );
+}
+
 test("signed out, the box asks for an address and sends the follow with it", async ({ page }) => {
   let sent: unknown = null;
   // The real route would email; answer for it and keep what the box sent.
@@ -27,6 +41,11 @@ test("signed out, the box asks for an address and sends the follow with it", asy
   await expect(box.getByRole("heading", { name: "Check your inbox" })).toBeVisible();
   await expect(box.getByRole("status")).toContainText("reader@example.com");
   expect(sent).toEqual({ email: "reader@example.com", next: PELOSI, follow: { kind: "member", id: "P000197" } });
+  // Counted, without the address.
+  await expect
+    .poll(() => sentEvents(page))
+    .toContainEqual(expect.objectContaining({ name: "notify_me_submit", data: { kind: "member", id: "P000197", outcome: "sent" } }));
+  expect(JSON.stringify(await sentEvents(page))).not.toContain("reader@example.com");
 });
 
 test("the box is on stock and insider pages too", async ({ page }) => {
@@ -82,5 +101,33 @@ test.describe("confirming", () => {
     await expect(page.locator("[data-notify-me]")).toHaveCount(0);
     const account = await (await page.request.get("/api/account")).json();
     expect(account.account).toMatchObject({ email, members: ["P000197"], emailAlerts: true });
+    // The landing counts the confirmation in the browser too, though it fires
+    // while the page is still starting up (the server's own count is
+    // `notify_me_confirmed`, unit-tested in lib/notify.test.ts).
+    await expect
+      .poll(() => sentEvents(page))
+      .toContainEqual(
+        expect.objectContaining({ name: "sign_in_complete", data: { method: "email", via: "notify_me", kind: "member" } })
+      );
+  });
+
+  test("the admin page shows who came through the box", async ({ page }) => {
+    const admin = process.env.ADMIN_EMAILS?.split(/[\s,]+/).find((e) => e.includes("@"));
+    test.skip(!admin, "needs ADMIN_EMAILS on the server");
+    const email = `e2e-box-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`;
+    const token = signLoginToken(email, SECRET!, undefined, { kind: "ticker", id: "MSFT" });
+    await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(token)}&next=%2Ftickers%2FMSFT`);
+    await expect(page).toHaveURL(/\/tickers\/MSFT$/);
+
+    await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(signLoginToken(admin!, SECRET!))}&next=%2Fadmin`);
+    await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
+    const row = page.locator(`[data-admin-account='${email}']`);
+    await expect(row.locator("[data-admin-source='notify_me']")).toContainText("Came through “Email me” on MSFT’s page");
+    await expect(row).toContainText("Gets the digest");
+    // The admin, signed up by a plain sign-in link, says so.
+    await expect(page.locator(`[data-admin-account='${admin}'] [data-admin-source]`)).toHaveAttribute("data-admin-source", /^(email|unknown)$/);
+    const tile = page.locator("[data-admin-notify-me]");
+    await expect(tile).toContainText("Via “Email me”");
+    await expect(tile).toContainText(/\d+ get the digest · \d+ existing used it/);
   });
 });

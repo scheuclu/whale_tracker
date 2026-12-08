@@ -629,6 +629,25 @@ parser stays faithful to the PDF and the UI flags the row rather than
   refuses. Email-link preference editing (`manage` tokens) is gone; the
   one-click unsubscribe link stays token-only, as the law needs, and still
   only stops emails.
+- **The record says how it came to be.** `origin` (`google` / `email` /
+  `notify_me` with its follow, and when) is written once, by
+  `signInAccount` when it creates the record; `notifyMeLater` marks an
+  existing account's first box confirmation, once, and is never set on an
+  account the box created. No later write may change either, and
+  `parseStoredSubscription` must keep parsing them, since every write starts
+  from a parsed record. Records from before 2026-12-08 have neither and read
+  as unknown. `/admin` shows it per account, a "Via Email me" tile (and how
+  many of those `receivesDigest`) and a column in the weekly signups.
+- **Measuring the box** (Web Analytics custom events): `notify_me_submit
+  {kind, id, outcome}` in the browser; `notify_me_link_opened {kind,
+  valid}` and `notify_me_confirmed {kind, account: new|existing}` sent by
+  the server from the confirm POST (`lib/analytics-server.ts`), because the
+  confirm page lives for a moment only and scanners make only the GET.
+  Server events go out on the production deployment only, to the request's
+  own origin, with the user-agent and forwarded IP and never the cookie
+  header (the SDK forwards it unless given headers). The landing's
+  `sign_in_complete {via: "notify_me", kind}` is the browser's view of the
+  same moment; e2e checks the browser events reach the SDK queue.
 - **Read the session in two pages only: `/account` and `/admin`.** Pages are
   CDN-cached by URL, so any other page reading `fcw_session` would serve one
   reader's account to the next. Both are excluded from `PAGE_SOURCE` and keep

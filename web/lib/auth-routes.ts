@@ -38,25 +38,31 @@ export function signInError(req: Request, code: string, next?: string): NextResp
 /**
  * Creates or verifies the account, sets the session, and sends the reader on.
  * `follow` is an "Email me" confirmation (`lib/notify.ts`): it is added to the
- * account and email alerts are switched on, since being emailed about it is
- * what the reader asked for and has now confirmed from their inbox.
+ * account, recorded as the box's (`origin` / `notifyMeLater`), and email
+ * alerts are switched on, since being emailed about it is what the reader
+ * asked for and has now confirmed from their inbox. `onSignedIn` runs once
+ * the account is stored (the confirm route counts it there).
  */
 export async function completeSignIn(
   req: Request,
   email: string,
   method: SignInMethod,
   next: string,
-  follow: FollowTarget | null = null
+  follow: FollowTarget | null = null,
+  onSignedIn?: (sub: StoredSubscription) => Promise<void>
 ): Promise<NextResponse> {
   const auth = authBackend();
   if (!auth) return signInError(req, "unavailable", next);
+  let sub: StoredSubscription;
   try {
-    await signInAccount(auth.backend, auth.secret, email, followLists(follow), new Date(), {
-      turnOnEmails: follow !== null,
+    sub = await signInAccount(auth.backend, auth.secret, email, followLists(follow), new Date(), {
+      method,
+      notifyMe: follow,
     });
   } catch {
     return signInError(req, "failed", next);
   }
+  await onSignedIn?.(sub);
   const res = NextResponse.redirect(new URL(withSignedInFlag(next, method, follow), req.url), {
     status: 303,
     headers: NO_STORE,
