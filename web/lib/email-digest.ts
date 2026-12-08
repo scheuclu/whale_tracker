@@ -8,6 +8,7 @@ import {
 import { ACTION_LABEL, insiderIssuerHref, memberHref, price, range, shares, tickerHref, usd } from "./format";
 import { filedAfter, isClusterAlert, isListedInsiderTrade } from "./disclosure-window";
 import { getInsiderTrades, type InsiderTradeRow } from "./insider-queries";
+import { FOLLOW_LINK_TTL_SECONDS, followWhen, type FollowTarget } from "./notify";
 import { getTransactions, type TransactionRow } from "./queries";
 import { absoluteUrl, SITE_NAME } from "./site";
 import type { StoredSubscription } from "./subscription-store";
@@ -142,6 +143,59 @@ export function renderSignInEmail(signInUrl: string): { subject: string; html: s
       </p>
       <p style="margin:20px 0 0;padding-top:16px;border-top:1px solid #e5e5ea;font-size:12px;line-height:1.5;color:#6e6e73;">
         If you did not ask to sign in, ignore this email: nothing happens unless the link is opened.
+      </p>
+    </div>
+  </body>
+</html>`;
+
+  return { subject, html, text };
+}
+
+/**
+ * The "Email me" confirmation (`lib/notify.ts`): the double opt-in. Nothing
+ * is sent about the follow, and nothing is stored, until this link is opened.
+ * `label` comes from the database (a member's or insider's name, a symbol),
+ * never from the request, so the form cannot put words in our emails.
+ */
+export function renderFollowConfirmEmail(
+  confirmUrl: string,
+  follow: FollowTarget,
+  label: string
+): { subject: string; html: string; text: string } {
+  const when = followWhen(follow.kind, label);
+  const subject = `Confirm: email me ${when}`;
+  const minutes = Math.round(FOLLOW_LINK_TTL_SECONDS / 60);
+  const what = `You asked ${SITE_NAME} to email you ${when}. Confirm to start: this follows ${label} and signs you in, no password needed.`;
+  const terms = "At most one email a day, only on days with new filings, and every one has a one-click unsubscribe.";
+  const ignore = "If you did not ask for this, ignore this email: nothing is sent and nothing is stored unless the link is opened.";
+  const text = [
+    subject,
+    "",
+    what,
+    terms,
+    "",
+    `Open this link to confirm. It expires in ${minutes} minutes:`,
+    confirmUrl,
+    "",
+    ignore,
+  ].join("\n");
+
+  const html = `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px;background:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1d1d1f;">
+    <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:20px;padding:28px;border:1px solid rgba(0,0,0,0.08);">
+      <p style="margin:0;font-size:12px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#6e6e73;">${escapeHtml(SITE_NAME)}</p>
+      <h1 style="margin:8px 0 12px;font-size:22px;line-height:1.25;letter-spacing:-0.02em;">Follow ${escapeHtml(label)}?</h1>
+      <p style="margin:0 0 10px;font-size:15px;line-height:1.5;color:#424245;">${escapeHtml(what)}</p>
+      <p style="margin:0 0 18px;font-size:15px;line-height:1.5;color:#424245;">${escapeHtml(terms)}</p>
+      <p style="margin:24px 0;">
+        <a href="${escapeHtml(confirmUrl)}" style="display:inline-block;background:#1d1d1f;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 20px;border-radius:999px;">
+          Confirm and follow
+        </a>
+      </p>
+      <p style="margin:0;font-size:12px;line-height:1.5;color:#6e6e73;">The link expires in ${minutes} minutes.</p>
+      <p style="margin:20px 0 0;padding-top:16px;border-top:1px solid #e5e5ea;font-size:12px;line-height:1.5;color:#6e6e73;">
+        ${escapeHtml(ignore)}
       </p>
     </div>
   </body>

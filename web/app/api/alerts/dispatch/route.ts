@@ -8,6 +8,7 @@ import {
   sendResendEmail,
   subscriptionActionUrls,
 } from "@/lib/email-digest";
+import { pruneEmailLimits } from "@/lib/email-limits";
 import { subscriptionBackend, subscriptionsConfigured } from "@/lib/subscription-blob";
 import { listVerifiedSubscriptions, markDigestSent } from "@/lib/subscription-store";
 import { alertsSecret } from "@/lib/subscription-token";
@@ -43,6 +44,9 @@ async function runDispatch(req: Request) {
       { status: 200 }
     );
   }
+
+  // Yesterday's emailed-link counts (address hashes) have no further use.
+  await pruneEmailLimits(backend).catch(() => false);
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const yesterdayIso = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
