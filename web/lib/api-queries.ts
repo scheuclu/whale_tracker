@@ -6,7 +6,7 @@
  */
 
 import { getDb } from "./db";
-import { COUNTED, TRANSCRIBED } from "./queries";
+import { COUNTED, MEASURED_TX_DATE, TRANSCRIBED } from "./queries";
 import type { Coverage } from "./methodology";
 
 export type MemberIdentity = {
@@ -56,8 +56,9 @@ export async function getCoverage(): Promise<Coverage> {
               COUNT(DISTINCT COALESCE(p.full_name, f.filer_name)) AS members,
               COUNT(DISTINCT CASE WHEN t.ticker != '' THEN t.ticker END) AS tickers,
               COALESCE(SUM(${TRANSCRIBED}), 0) AS transcribed_trades,
-              MIN(t.tx_date) AS first_trade_date,
-              MAX(t.tx_date) AS last_trade_date
+              -- A transcribed date is a model's reading: it bounds no span.
+              MIN(${MEASURED_TX_DATE}) AS first_trade_date,
+              MAX(${MEASURED_TX_DATE}) AS last_trade_date
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        LEFT JOIN politicians p ON p.id = t.politician_id

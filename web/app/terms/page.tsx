@@ -85,7 +85,8 @@ const SECTIONS: LegalSection[] = [
           </li>
           <li>
             Electronic filings are read automatically, and scanned paper filings are transcribed by machine. Rows
-            transcribed from scans are labelled and kept out of every dollar total, and any reading can be wrong.
+            transcribed from scans are labelled and kept out of every dollar total and every delay or late figure,
+            since any reading, dates included, can be wrong.
           </li>
           <li>
             Coverage has gaps (filings we could not read, recent weeks not yet reported); they are listed on the

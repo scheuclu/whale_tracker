@@ -21,7 +21,19 @@ import { cn } from "@/lib/utils";
 import { MemberAvatar } from "./avatar";
 import { BracketAmount } from "./bracket-glyph";
 import { Card } from "./charts";
-import { ActionBadge, AsFiled, DelayTag, OptionBadge, OwnerTag, PartyBadge, ScanTag, SectorTag, TickerChip } from "./ui";
+import {
+  ActionBadge,
+  AsFiled,
+  DelayTag,
+  OptionBadge,
+  OwnerTag,
+  PartyBadge,
+  ScanTag,
+  SectorTag,
+  TickerChip,
+  UNVERIFIED_DATE_TITLE,
+  UnverifiedDate,
+} from "./ui";
 import { OutboundLink } from "./outbound-link";
 
 /* ---------------------------------------------------------------- cells */
@@ -79,9 +91,16 @@ export function TickerCell({ ticker, type }: { ticker: string | null; type: stri
 
 /**
  * The disclosure delay, or "date as filed" when the filing is dated before
- * the trade it reports (the delay is NULL then; a negative one is never shown).
+ * the trade it reports (the delay is NULL then; a negative one is never shown),
+ * or "date unverified" on a row transcribed from a scan, whose trade date is a
+ * model's reading and has no delay at all.
  */
-export function TradeDelay({ r }: { r: Pick<TransactionRow, "tx_date" | "filing_date" | "delay_days" | "dates_inconsistent"> }) {
+export function TradeDelay({
+  r,
+}: {
+  r: Pick<TransactionRow, "tx_date" | "filing_date" | "delay_days" | "dates_inconsistent" | "transcribed">;
+}) {
+  if (r.transcribed) return <UnverifiedDate />;
   if (!r.dates_inconsistent && filedBeforeTrade(r.tx_date, r.filing_date)) {
     return <AsFiled title="The filing is dated before the trade it reports — reproduced as filed" />;
   }
@@ -131,7 +150,13 @@ export function TradeRow({ r, subject }: { r: TransactionRow; subject: "asset" |
         "sm:[grid-template-areas:'date_act_subj_amt_detail_meta']"
       )}
     >
-      <span className="tabular hidden text-[13px] text-muted-foreground [grid-area:date] sm:block" title={r.tx_date ?? undefined}>
+      <span
+        className={cn(
+          "tabular hidden text-[13px] text-muted-foreground [grid-area:date] sm:block",
+          r.transcribed && "underline decoration-border-strong decoration-dashed underline-offset-[3px]"
+        )}
+        title={r.transcribed ? `${r.tx_date ?? "no date"} — ${UNVERIFIED_DATE_TITLE}` : r.tx_date ?? undefined}
+      >
         {traded}
       </span>
       <span className="[grid-area:act]">

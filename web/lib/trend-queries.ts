@@ -1,5 +1,5 @@
 import { getDb } from "./db";
-import { CLUSTER_TYPES, COUNTED, DELAY, TRANSCRIBED } from "./queries";
+import { CLUSTER_TYPES, COUNTED, DISCLOSURE_DELAY, TRANSCRIBED } from "./queries";
 import { MONTH_KEY, dense, monthKeys, monthStart, previousMonth } from "./months";
 
 /**
@@ -112,7 +112,7 @@ export type DelaySeries = {
 /**
  * Median and 90th-percentile disclosure delay per month of trade date.
  *
- * `DELAY` is the shared definition (trade date → the report reaching the
+ * `DISCLOSURE_DELAY` is the shared definition (trade date → the report reaching the
  * Clerk, NULL when the dates contradict); this only adds the quantiles.
  * SQLite has no percentile function, so they are read off a per-month
  * ranking: the median is the mean of the two middle ranks (what Python's
@@ -125,7 +125,7 @@ export async function getMonthlyDelay(months = 12): Promise<DelaySeries> {
   const db = await getDb();
   const quantiles = (partition: string) => `
     WITH d AS (
-      SELECT ${MONTH} AS month, ${DELAY} AS delay
+      SELECT ${MONTH} AS month, ${DISCLOSURE_DELAY} AS delay
       FROM transactions t
       JOIN filings f ON f.id = t.filing_id
       WHERE f.status IN ${COUNTED} AND ${IN_WINDOW}

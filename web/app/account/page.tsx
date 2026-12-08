@@ -17,6 +17,7 @@ import {
 } from "@/lib/account-queries";
 import { insiderHref, insiderIssuerHref, memberHref, memberLabel, range, shortDate, tickerHref } from "@/lib/format";
 import { getInsiderPerson, type InsiderPerson } from "@/lib/insider-people";
+import { lastTradedLabel } from "@/lib/members";
 import { plural } from "@/lib/site";
 import { Card, SectionTitle, StatTile } from "../charts";
 import { PartyBadge } from "../ui";
@@ -216,7 +217,7 @@ function MemberItem({ m }: { m: FollowedMember }) {
           {r ? (
             <>
               {plural(r.trades, "trade")} ({r.buys} bought, {r.sells} sold) · disclosed{" "}
-              {range(r.volume_min, r.volume_max)} · last traded {shortDate(r.last_tx_date)}
+              {range(r.volume_min, r.volume_max)} · {lastTradedLabel(r.last_tx_date, r.transcribed)}
             </>
           ) : (
             "No disclosed trades yet."

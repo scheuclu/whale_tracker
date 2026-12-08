@@ -425,6 +425,26 @@ export function AsFiled({ title }: { title: string }) {
   );
 }
 
+/** Hover text for a transcribed row's date, wherever it is shown. */
+export const UNVERIFIED_DATE_TITLE =
+  "Trade date as a vision model read it from a scanned paper filing. Nothing checks it (it has misread years before), so no disclosure delay is computed from it and it counts toward no late figure. Inspect the scan to read the date yourself.";
+
+/**
+ * In place of a delay on a row transcribed from a scan: its trade date is the
+ * model's reading, so no delay is computed (`DELAY` is NULL). Dashed like the
+ * scan chip — provisional, not a colour and not a warning about the filer.
+ */
+export function UnverifiedDate() {
+  return (
+    <span
+      className="whitespace-nowrap text-[11px] text-muted-foreground underline decoration-border-strong decoration-dashed underline-offset-[3px]"
+      title={UNVERIFIED_DATE_TITLE}
+    >
+      date unverified
+    </span>
+  );
+}
+
 /** "13d" / "49d late": the figure at full weight, the unit and verdict lighter. */
 function Days({ days, late }: { days: number; late: boolean }) {
   return (

@@ -1207,10 +1207,12 @@ def routine_filing_message(conn: sqlite3.Connection, config: Config, filing,
     filing, so the channel cannot tell a watched filing from any other.
     """
     for r in rows:
-        r["delay_days"] = stats.disclosure_delay_days(r["tx_date"], filing["filing_date"])
+        r["delay_days"] = stats.disclosure_delay_days(
+            r["tx_date"], filing["filing_date"], transcribed=bool(r.get("transcribed")))
     # None unless every trade is past `alerts.late_filing_days`. Then the
     # message leads with how late the filing was — no extra message — and
     # the filing is recorded once as a late_filing alert after delivery.
+    # A transcribed filing has no delays, so it never carries the prefix.
     late_by = stats.filing_late_by_days((r["delay_days"] for r in rows),
                                         config.alerts.late_filing_days)
 
@@ -1265,8 +1267,8 @@ def _notify_watched_filing(conn: sqlite3.Connection, config: Config, filing,
     total = len(rows)
     delivered = 0
     for index, row in enumerate(rows, start=1):
-        row["delay_days"] = stats.disclosure_delay_days(row["tx_date"],
-                                                        filing["filing_date"])
+        row["delay_days"] = stats.disclosure_delay_days(row["tx_date"], filing["filing_date"],
+                                                        transcribed=bool(row.get("transcribed")))
         context = (stats.ticker_context(conn, row["ticker"], config.alerts.window_days)
                    if row["ticker"] else None)
         text = telegram.format_watchlist_transaction(
@@ -1321,7 +1323,8 @@ def _notify_option_trades(conn: sqlite3.Connection, config: Config, filing,
     for index, row in enumerate(rows, start=1):
         if not row.get("option_kind"):
             continue
-        row["delay_days"] = stats.disclosure_delay_days(row["tx_date"], filing["filing_date"])
+        row["delay_days"] = stats.disclosure_delay_days(row["tx_date"], filing["filing_date"],
+                                                        transcribed=bool(row.get("transcribed")))
         context = (stats.ticker_context(conn, row["ticker"], config.alerts.window_days)
                    if row["ticker"] else None)
         text = telegram.format_options_transaction(

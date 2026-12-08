@@ -190,16 +190,20 @@ def _days_later(delays: list[int]) -> str:
     return "same day" if lo == 0 else f"{_plural(lo, 'day')} later"
 
 
-def _when(tx_dates: list[str | None], filing_date: str | None) -> str | None:
+def _when(tx_dates: list[str | None], filing_date: str | None,
+          transcribed: bool = False) -> str | None:
     """`Traded Nov 3 · filed Dec 2 (29 days later)`: the trade dates as filed
     against the filing date, the STOCK Act's clock (trade → filing, never the
     notification column). When any date is missing or contradicts the filing
     date (a mistyped year), only the filing date is given: a negative delay is
-    not a fact about anyone, and the dashboard flags the row."""
+    not a fact about anyone, and the dashboard flags the row. A transcribed
+    filing gets the filing date alone too: its trade dates are a model's
+    reading (`stats.disclosure_delay_days`)."""
     filed = _date(filing_date)
     if filed is None:
         return None
-    delays = [stats.disclosure_delay_days(d, filing_date[:10]) for d in tx_dates]
+    delays = [stats.disclosure_delay_days(d, filing_date[:10], transcribed=transcribed)
+              for d in tx_dates]
     if not tx_dates or any(d is None for d in delays):
         return f"Filed {_day(filing_date)}"
     dates = sorted(_date(d) for d in tx_dates)
@@ -411,10 +415,12 @@ def _filing_post(conn, alert, config: Config) -> str | None:
         items = [line["line"] for line in lines]
     deadline = config.alerts.late_filing_days
     late_by = stats.filing_late_by_days(
-        [stats.disclosure_delay_days(r["tx_date"], filing["filing_date"]) for r in rows], deadline)
+        [stats.disclosure_delay_days(r["tx_date"], filing["filing_date"],
+                                     transcribed=bool(r.get("transcribed"))) for r in rows],
+        deadline)
     if late_by is not None:
         head.insert(0, f"⏰ Filed {_plural(late_by, 'day')} past the {deadline}-day deadline")
-    when = _when([r["tx_date"] for r in rows], filing["filing_date"])
+    when = _when([r["tx_date"] for r in rows], filing["filing_date"], transcribed)
     tail = [when] if when else []
     if transcribed:
         tail.append("Read from a paper scan; amounts are on the page.")
