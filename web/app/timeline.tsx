@@ -21,7 +21,7 @@
  */
 
 import { ACTION_LABEL, OWNER_LABEL, memberHref, memberLabel, range, shortDate, tickerHref } from "@/lib/format";
-import { LABEL_COL, floorRadius, layoutTimeline, type PlacedMark, type TimelineLayout } from "@/lib/timeline";
+import { LABEL_COL, floorRadius, layoutTimeline, type GutterInfo, type PlacedMark, type TimelineLayout } from "@/lib/timeline";
 import { getTimelineTrades, type TimelineTrade } from "@/lib/timeline-queries";
 import { cn } from "@/lib/utils";
 import { Card, Empty, SectionTitle } from "./charts";
@@ -362,9 +362,12 @@ function Mark({
       : t.ticker
         ? `${t.ticker} · ${t.asset_name}`
         : t.asset_name;
+  // A scan's trade date is the model's reading: placed where it was read,
+  // never called "as filed", and no delay is computed from it.
+  const asWhat = scan ? "as transcribed" : "as filed";
   const meta = [
     direction,
-    `traded ${shortDate(t.tx_date)}`,
+    `traded ${shortDate(t.tx_date)}${scan ? " (as transcribed)" : ""}`,
     t.filing_date ? `filed ${shortDate(t.filing_date)}${t.delay_days != null ? ` (${t.delay_days}d)` : ""}` : null,
     owner,
   ]
@@ -372,10 +375,10 @@ function Mark({
     .join(" · ");
   const notes = [
     option ? (t.option_kind ? `${t.option_kind} option` : "option") : null,
-    scan ? "transcribed from a scanned filing — not in any total" : null,
-    m.afterFiling ? "trade date is after the filing date — shown as filed" : null,
-    m.zone === "early" ? "far earlier than the rest of the record — set apart, date as filed" : null,
-    m.zone === "late" ? "dated after today — set apart, date as filed" : null,
+    scan ? "transcribed from a scanned filing — date unverified, in no total and no delay" : null,
+    m.afterFiling ? `trade date is after the filing date — shown ${asWhat}` : null,
+    m.zone === "early" ? `far earlier than the rest of the record — set apart, date ${asWhat}` : null,
+    m.zone === "late" ? `dated after today — set apart, date ${asWhat}` : null,
   ]
     .filter(Boolean)
     .join("; ");
@@ -439,18 +442,30 @@ function TimelineNotes({
   className: string;
 }) {
   const overflowed = layout.overflow.reduce((n, o) => n + o.count, 0);
+  // A scan's date is the model's reading, so a gutter of scan marks may hold
+  // a misread rather than the filer's typo: say which.
+  const scanCount = layout.counts.transcribed;
+  const plotted = layout.counts.buy + layout.counts.sell + layout.counts.other;
+  const asRead = (g: GutterInfo) =>
+    g.transcribed === 0 ? "as filed" : g.transcribed === g.count ? "as transcribed from the scan" : "as filed or transcribed";
   const parts: string[] = [
     "Each mark is one trade, placed on the trade date the filing printed; marks stack where trades collide.",
     "Size is the bracket floor — the least the disclosed range allows — not the amount traded.",
   ];
+  if (scanCount) {
+    parts.push(
+      `${scanCount === plotted ? "Every mark is hollow" : `${scanCount} hollow mark${scanCount === 1 ? "" : "s"}`}: transcribed from a scanned paper filing and placed on the date a vision model read, which is unverified.`
+    );
+  }
   if (layout.early) {
     parts.push(
-      `${layout.early.count} trade${layout.early.count === 1 ? " is" : "s are"} dated ${layout.early.label}, far before the rest; ${layout.early.count === 1 ? "it sits" : "they sit"} in the left gutter, off the scale, with the date as filed.`
+      `${layout.early.count} trade${layout.early.count === 1 ? " is" : "s are"} dated ${layout.early.label}, far before the rest; ${layout.early.count === 1 ? "it sits" : "they sit"} in the left gutter, off the scale, with the date ${asRead(layout.early)}.`
     );
   }
   if (layout.late) {
+    const read = asRead(layout.late);
     parts.push(
-      `${layout.late.count} trade${layout.late.count === 1 ? " is" : "s are"} dated after today (${shortDate(layout.late.from)}${layout.late.to !== layout.late.from ? `–${shortDate(layout.late.to)}` : ""}) — a typo on the filing, reproduced as filed in the right gutter.`
+      `${layout.late.count} trade${layout.late.count === 1 ? " is" : "s are"} dated after today (${shortDate(layout.late.from)}${layout.late.to !== layout.late.from ? `–${shortDate(layout.late.to)}` : ""}) — ${read === "as filed" ? "a typo on the filing, reproduced as filed" : `a typo or a misreading, shown ${read}`} in the right gutter.`
     );
   }
   if (overflowed) {

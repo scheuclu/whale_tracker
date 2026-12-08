@@ -517,7 +517,7 @@ def _parse_watch(raw: dict, index: int) -> WatchedMember:
 # What the `telegram:` block may say. Same contract as the rules and the
 # watchlist: an unknown key is a typo, and `digest: true` under a misspelt
 # key would read as configured while sending nothing.
-X_KEYS = frozenset({"enabled", "max_age_hours", "max_per_run"})
+X_KEYS = frozenset({"enabled", "max_age_hours", "max_per_run", "max_insider_filings_per_day"})
 
 
 @dataclass
@@ -532,6 +532,11 @@ class XSettings:
     max_age_hours: float = 24
     # Posts per run, so a burst of alerts is spread over the next runs.
     max_per_run: int = 5
+    # Single-insider Form 4 posts per rolling 24 hours (largest first, buys
+    # before sales); the rest stay on the dashboard. They are ~80% of the
+    # alert log, and an account that posts every one of them reads as a
+    # Form 4 firehose rather than a Congress tracker. 0 posts none.
+    max_insider_filings_per_day: int = 4
 
 
 def _parse_x(raw) -> XSettings:
@@ -555,10 +560,24 @@ def _parse_x(raw) -> XSettings:
         raise ConfigError(f"x.max_per_run must be a whole number, not {raw.get('max_per_run')!r}") from None
     if per_run < 1:
         raise ConfigError(f"x.max_per_run is {per_run}; it must be at least 1")
-    return XSettings(enabled=enabled, max_age_hours=age, max_per_run=per_run)
+    raw_cap = raw.get("max_insider_filings_per_day", 4)
+    if isinstance(raw_cap, bool):
+        raise ConfigError(f"x.max_insider_filings_per_day must be a whole number, not {raw_cap!r}")
+    try:
+        insider_cap = int(raw_cap)
+    except (TypeError, ValueError):
+        raise ConfigError(f"x.max_insider_filings_per_day must be a whole number, not {raw_cap!r}") from None
+    if insider_cap < 0:
+        raise ConfigError(f"x.max_insider_filings_per_day is {insider_cap}; 0 posts none, it cannot be negative")
+    return XSettings(enabled=enabled, max_age_hours=age, max_per_run=per_run,
+                     max_insider_filings_per_day=insider_cap)
 
 
-TELEGRAM_KEYS = frozenset({"digest"})
+TELEGRAM_KEYS = frozenset({"digest", "public_channel", "public_max_age_hours", "public_max_per_run"})
+
+# A public channel's @username (5–32 letters, digits or underscores, starting
+# with a letter), or the numeric id Telegram gives a channel (-100…).
+_CHANNEL_RE = re.compile(r"@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d{6,}")
 
 
 @dataclass
@@ -568,6 +587,33 @@ class TelegramSettings:
     # The weekly digest, sent by the poll run on the first run after Monday
     # 07:00 UTC. Off by default: an absent block must never start sending.
     digest: bool = False
+    # The public channel the alert log is mirrored to (channel.py), as
+    # `@username` or a numeric chat id. None (absent or empty) means off.
+    public_channel: str | None = None
+    # Alerts older than this are not posted: it keeps the first run after
+    # turning the channel on from replaying the history.
+    public_max_age_hours: float = 24
+    # Channel posts per run; Telegram lets a bot post about 20 a minute to
+    # one chat, and the step paces itself to that.
+    public_max_per_run: int = 10
+
+
+def _parse_public_channel(raw) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        raw = str(raw)  # YAML reads an unquoted -100… id as a number
+    if not isinstance(raw, str):
+        raise ConfigError(f"telegram.public_channel must be text, not {raw!r}")
+    value = raw.strip()
+    if not value:
+        return None
+    if not _CHANNEL_RE.fullmatch(value):
+        # A t.me link is the obvious thing to paste and the API refuses it.
+        raise ConfigError(
+            f"telegram.public_channel is {raw!r}; give the channel's @username "
+            "(as in https://t.me/<username>) or its numeric id (-100…)")
+    return value
 
 
 def _parse_telegram(raw) -> TelegramSettings:
@@ -585,7 +631,23 @@ def _parse_telegram(raw) -> TelegramSettings:
         # and bool("false") is True: a string here would silently turn the
         # digest on, or off, regardless of what it says.
         raise ConfigError(f"telegram.digest must be true or false, not {digest!r}")
-    return TelegramSettings(digest=digest)
+    try:
+        age = float(raw.get("public_max_age_hours", 24))
+    except (TypeError, ValueError):
+        raise ConfigError("telegram.public_max_age_hours must be a number of hours, "
+                          f"not {raw.get('public_max_age_hours')!r}") from None
+    if age <= 0:
+        raise ConfigError("telegram.public_max_age_hours must be more than 0")
+    try:
+        per_run = int(raw.get("public_max_per_run", 10))
+    except (TypeError, ValueError):
+        raise ConfigError("telegram.public_max_per_run must be a whole number, "
+                          f"not {raw.get('public_max_per_run')!r}") from None
+    if per_run < 1:
+        raise ConfigError(f"telegram.public_max_per_run is {per_run}; it must be at least 1")
+    return TelegramSettings(digest=digest,
+                            public_channel=_parse_public_channel(raw.get("public_channel")),
+                            public_max_age_hours=age, public_max_per_run=per_run)
 
 
 @dataclass

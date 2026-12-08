@@ -22,7 +22,7 @@ on:
         default: ""
         required: false
       insider_backfill_from:
-        description: "Also load SEC Form 4 history from EDGAR's daily index, starting this day (YYYY-MM-DD). Blank = none."
+        description: "Also walk EDGAR's daily index for Form 4s from this day (YYYY-MM-DD): short ranges, such as a gap. History from before the live feed: the insider-history workflow. Blank = none."
         default: ""
         required: false
       insider_backfill_to:
@@ -98,9 +98,11 @@ jobs:
           FROM: ${{ github.event.inputs.insider_backfill_from }}
           TO: ${{ github.event.inputs.insider_backfill_to }}
           EDGAR_USER_AGENT: ${{ secrets.EDGAR_USER_AGENT }}
-        # ~420 filings a day at 7 req/s is about a minute per day of history;
+        # 500 to 1,200 Form 4s a day at ~0.15 s a request (measured on the
+        # runner, 2026-12-05/06) is one to three minutes per day of history;
         # the budget keeps the job inside its timeout and the log says where
-        # to resume.
+        # to resume. The pipeline runs first and can itself take up to 15
+        # minutes, so keep this to a few days; a timed-out job commits nothing.
         run: python -m whale backfill-insiders --from "$FROM" ${TO:+--to "$TO"} --budget-seconds 480
 
       # Also after a failed step: every pipeline step commits its own work,

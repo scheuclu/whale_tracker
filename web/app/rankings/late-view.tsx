@@ -1,5 +1,6 @@
 import {
   STOCK_ACT_DEADLINE_DAYS,
+  type LateTotals,
   getLateFilings,
   getLateMembers,
   getLateMonthly,
@@ -38,6 +39,31 @@ function share(n: number, of: number): string {
   if (!of) return "—";
   const pct = (n / of) * 100;
   return `${pct > 0 && pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`;
+}
+
+/**
+ * What the late figures leave out, said where they are read: the rows
+ * transcribed from paper scans. Their trade dates are a vision model's
+ * reading, which nothing checks (it read a typed 2026 as 2016 across a whole
+ * filing), so no delay is computed from them. Without this line the figures
+ * would shrink silently, and the members who file only on paper would look
+ * punctual rather than unmeasured.
+ */
+function TranscribedLeftOut({ late }: { late: LateTotals }) {
+  const only = late.transcribed_only_members;
+  return (
+    <p className="max-w-[76ch] text-[13px] leading-relaxed text-muted-foreground">
+      Not measured: {late.transcribed_trades.toLocaleString()} trade{late.transcribed_trades === 1 ? "" : "s"} in{" "}
+      {late.transcribed_filings} filing{late.transcribed_filings === 1 ? "" : "s"} transcribed from scanned paper
+      forms{only ? ` (${only} member${only === 1 ? " files" : "s file"} only on paper)` : ""}. Their trade dates are a
+      vision model&rsquo;s reading, which has misread years before, so no delay is computed from them and none of
+      the figures here include them: unmeasured, not on time.{" "}
+      <a href="/scans" className="underline decoration-border-strong underline-offset-[3px] hover:text-foreground">
+        Read the dates on the scans yourself
+      </a>
+      .
+    </p>
+  );
 }
 
 /**
@@ -102,12 +128,12 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
         <StatTile
           label="Late trades"
           value={totals.late_trades.toLocaleString()}
-          hint={`${share(totals.late_trades, late.trades)} of ${late.trades} disclosed trades`}
+          hint={`${share(totals.late_trades, late.measured_trades)} of ${late.measured_trades.toLocaleString()} measured trades`}
         />
         <StatTile
           label="Members late"
           value={String(totals.members_late)}
-          hint={`of ${totals.members} with disclosed trades`}
+          hint={`of ${late.members_measured} with a measured trade`}
         />
         <StatTile
           label="Filings with late trades"
@@ -120,6 +146,7 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
           hint="trade to filing"
         />
       </section>
+      {late.transcribed_trades > 0 ? <TranscribedLeftOut late={late} /> : null}
       </PageHeader>
 
       <section className="grid gap-6 lg:grid-cols-2">
@@ -131,7 +158,7 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
                 key: r.member_name,
                 name: r.member_name,
                 bioguideId: r.bioguide_id,
-                sublabel: `${r.late_count} of ${r.trades} trades · ${r.late_filings} filing${
+                sublabel: `${r.late_count} of ${r.measured_trades} trades · ${r.late_filings} filing${
                   r.late_filings === 1 ? "" : "s"
                 }`,
                 value: r.late_count,
@@ -163,7 +190,7 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
         <SectionTitle
           right={
             <span className="text-[11px] text-muted-foreground">
-              share of each month&rsquo;s filed trades that were late
+              share of each month&rsquo;s measured trades that were late
             </span>
           }
         >
@@ -174,9 +201,9 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
             data={monthly.map((m, i) => ({
               key: m.month,
               label: monthLabel(m.month, i === 0),
-              value: m.trades ? m.late_trades / m.trades : 0,
-              valueLabel: share(m.late_trades, m.trades),
-              detail: `${m.late_trades} of ${m.trades} trades in ${m.filings} filings`,
+              value: m.measured_trades ? m.late_trades / m.measured_trades : 0,
+              valueLabel: share(m.late_trades, m.measured_trades),
+              detail: `${m.late_trades} of ${m.measured_trades} measured trades in ${m.filings} filings`,
             }))}
           />
         </Card>
@@ -186,7 +213,12 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
               <tr className="border-b border-border text-left text-[12px] font-medium text-muted-foreground">
                 <th className="py-1.5 pr-3 font-medium">Month filed</th>
                 <th className="py-1.5 pr-3 text-right font-medium">Filings</th>
-                <th className="py-1.5 pr-3 text-right font-medium">Trades</th>
+                <th
+                  className="py-1.5 pr-3 text-right font-medium"
+                  title="Trades with a measured delay; rows transcribed from scans are not measured"
+                >
+                  Trades
+                </th>
                 <th className="py-1.5 pr-3 text-right font-medium">Late</th>
                 <th className="py-1.5 pr-3 text-right font-medium">Share</th>
                 <th className="py-1.5 text-right font-medium">Members late</th>
@@ -197,7 +229,7 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
                 <tr key={m.month} className="border-b border-border/50 last:border-0">
                   <td className="tabular py-1.5 pr-3">{m.month}</td>
                   <td className="tabular py-1.5 pr-3 text-right text-muted-foreground">{m.filings}</td>
-                  <td className="tabular py-1.5 pr-3 text-right text-muted-foreground">{m.trades}</td>
+                  <td className="tabular py-1.5 pr-3 text-right text-muted-foreground">{m.measured_trades}</td>
                   <td
                     className={`tabular py-1.5 pr-3 text-right ${
                       m.late_trades > 0 ? "font-medium text-foreground" : "text-muted-foreground"
@@ -205,7 +237,7 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
                   >
                     {m.late_trades || "—"}
                   </td>
-                  <td className="tabular py-1.5 pr-3 text-right">{share(m.late_trades, m.trades)}</td>
+                  <td className="tabular py-1.5 pr-3 text-right">{share(m.late_trades, m.measured_trades)}</td>
                   <td className="tabular py-1.5 text-right text-muted-foreground">
                     {m.members_late || "—"}
                   </td>
@@ -241,7 +273,12 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
             <thead>
               <tr className="border-b border-border text-left text-[12px] font-medium text-muted-foreground">
                 <th className="px-4 py-2.5 font-medium">Member</th>
-                <th className="px-4 py-2.5 text-right font-medium">Trades</th>
+                <th
+                  className="px-4 py-2.5 text-right font-medium"
+                  title="Trades with a measured delay; rows transcribed from scans are not measured"
+                >
+                  Trades
+                </th>
                 <th className="px-4 py-2.5 text-right font-medium">Late</th>
                 <th className="px-4 py-2.5 text-right font-medium">Share</th>
                 <th className="px-4 py-2.5 text-right font-medium">Worst delay</th>
@@ -266,11 +303,11 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
                       </span>
                     </div>
                   </td>
-                  <td className="tabular px-4 py-2 text-right text-muted-foreground">{r.trades}</td>
+                  <td className="tabular px-4 py-2 text-right text-muted-foreground">{r.measured_trades}</td>
                   <td className="tabular px-4 py-2 text-right font-medium text-foreground">
                     {r.late_count}
                   </td>
-                  <td className="tabular px-4 py-2 text-right">{share(r.late_count, r.trades)}</td>
+                  <td className="tabular px-4 py-2 text-right">{share(r.late_count, r.measured_trades)}</td>
                   <td className="tabular px-4 py-2 text-right">{r.worst_delay}d</td>
                   <td className="tabular px-4 py-2 text-right text-muted-foreground">
                     {Math.round(r.avg_late_delay)}d
@@ -291,7 +328,7 @@ export async function LateView({ nav }: { nav?: React.ReactNode } = {}) {
             <>
               &ldquo;Worst delay&rdquo; is the longest gap from a trade to its filing; &ldquo;Mean late
               delay&rdquo; averages the late trades only. A trade whose dates contradict each other has no
-              delay and is never counted as late.
+              delay and is never counted as late, and neither is a trade transcribed from a scan.
             </>
           }
         />

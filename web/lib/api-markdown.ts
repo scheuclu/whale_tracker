@@ -64,9 +64,11 @@ function tradesTable(trades: TradeJson[], showMember: boolean, showTicker: boole
   for (const t of trades) {
     const delay =
       t.disclosure_delay_days == null
-        ? t.dates_inconsistent
-          ? "dates contradict (as filed)"
-          : null
+        ? t.transcribed
+          ? "none: date transcribed, unverified"
+          : t.dates_inconsistent
+            ? "dates contradict (as filed)"
+            : null
         : `${t.disclosure_delay_days}${t.late ? " (late)" : ""}`;
     const row = [
       cell(t.trade_date),
@@ -113,13 +115,20 @@ export function memberMarkdown(d: MemberResult, origin: string, dataAsOf: string
   out.push("## Whole record", "");
   out.push(
     `- Trades: ${m.trades} (${m.buys} buys, ${m.sells} sells) in ${m.filings} filings, ${m.tickers} tickers`,
-    `- Trade dates: ${m.first_trade_date ?? "—"} to ${m.last_trade_date ?? "—"}`,
+    m.first_trade_date || !m.transcribed_trades
+      ? `- Trade dates: ${m.first_trade_date ?? "—"} to ${m.last_trade_date ?? "—"}`
+      : "- Trade dates: transcribed from scans only (unverified; no span is given)",
     `- Disclosed volume: ${volumeText(m.volume)}`,
-    `- Average disclosure delay (trade date to filing date): ${m.avg_disclosure_delay_days ?? "—"} days; trades filed after the 45-day deadline: ${m.late_trades}`,
+    m.transcribed_trades === m.trades && m.trades > 0
+      ? "- Disclosure delay: not measured (every trade was transcribed from a scan)"
+      : `- Average disclosure delay (trade date to filing date): ${m.avg_disclosure_delay_days ?? "—"} days; trades filed after the 45-day deadline: ${m.late_trades}`,
     ""
   );
   if (m.transcribed_trades) {
-    out.push(`${m.transcribed_trades} trade(s) were transcribed from scanned paper filings: counted above, excluded from the volume.`, "");
+    out.push(
+      `${m.transcribed_trades} trade(s) were transcribed from scanned paper filings: counted above, excluded from the volume, and their dates (a model's reading) from every delay, late count and trade-date span.`,
+      ""
+    );
   }
   out.push("## Top tickers", "");
   if (d.top_tickers.length) {

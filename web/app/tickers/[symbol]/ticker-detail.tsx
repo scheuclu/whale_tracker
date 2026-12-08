@@ -17,6 +17,7 @@ import { Disclosure, RangeCaption } from "../../disclosure";
 import { BackLink, DataError, PAGE_STACK, Quiet } from "../../page-header";
 import { ShareControl } from "../../share-control";
 import { FollowButton, GetAlertsPopover } from "../../watchlist-client";
+import { NotifyMe } from "../../notify-me";
 import { absoluteUrl, plural } from "@/lib/site";
 import { longDate } from "@/lib/members";
 import { cn } from "@/lib/utils";
@@ -121,6 +122,8 @@ export async function StockDetail({
           <InsiderLane ticker={ticker} issuer={issuer} insiders={insiders} />
         </section>
       </header>
+
+      {watchable ? <NotifyMe kind="ticker" id={ticker} label={ticker} /> : null}
 
       <PriceOverlay ticker={ticker} focus={stat ? "congress" : "insider"} congress={stat ? timeline : undefined} />
 

@@ -66,7 +66,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 # The alerts table's columns, shared by the fresh-database DDL and the
 # version-13 rebuild so the two cannot drift.
@@ -607,9 +607,25 @@ CREATE TABLE IF NOT EXISTS insider_track_coverage (
 _X_POSTS_DDL = """
 CREATE TABLE IF NOT EXISTS x_posts (
   alert_id INTEGER PRIMARY KEY REFERENCES alerts(id) ON DELETE CASCADE,
-  status TEXT NOT NULL,                -- 'posted' | 'failed' | 'skipped' (not a kind X carries)
+  status TEXT NOT NULL,                -- 'posted' | 'failed' (retried) | 'rejected' (refused by X) | 'skipped'
   post_id TEXT,                        -- X's id for the post, once posted
   text TEXT,                           -- the post as sent, or as last attempted
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  updated_at TEXT NOT NULL
+);
+"""
+
+# Public Telegram channel (schema 19, channel.py): one row per alert the step
+# has handled, so an alert is sent to the channel once and a failed send is
+# tried again. The text is not kept: it is the alert's own message (or, for a
+# watched member's filing, the routine message rebuilt from stored rows).
+_CHANNEL_POSTS_DDL = """
+CREATE TABLE IF NOT EXISTS channel_posts (
+  alert_id INTEGER PRIMARY KEY REFERENCES alerts(id) ON DELETE CASCADE,
+  chat TEXT NOT NULL,                  -- telegram.public_channel at the time
+  status TEXT NOT NULL,                -- 'posted' | 'failed' | 'rejected' | 'skipped'
+  message_id TEXT,                     -- Telegram's id for the channel post, once posted
   attempts INTEGER NOT NULL DEFAULT 0,
   error TEXT,
   updated_at TEXT NOT NULL
@@ -727,6 +743,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if version < 18:
         # Public X posts; empty until the step first runs with x.enabled.
         conn.executescript(_X_POSTS_DDL)
+    if version < 19:
+        # Public Telegram channel; empty until the step first runs with
+        # telegram.public_channel set.
+        conn.executescript(_CHANNEL_POSTS_DDL)
     if version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()

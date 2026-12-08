@@ -15,7 +15,9 @@
  *   axis instead of stretching the scale until everything else is one column;
  *   its tooltip still carries the date the filing printed.
  * - Transcribed rows are plotted (they are trades) but marked hollow; nothing
- *   here sums an amount, so the quarantine from totals is untouched.
+ *   here sums an amount, so the quarantine from totals is untouched. Their
+ *   dates are a model's reading: the gutters count them apart, so a caption
+ *   never calls a misread year "as filed".
  */
 
 export type TimelineInput = {
@@ -25,6 +27,8 @@ export type TimelineInput = {
   action: string;
   amount_min_cents: number | null;
   amount_exact_cents: number | null;
+  /** 1 for a row transcribed from a scan: its date is a model's reading. */
+  transcribed?: number | null;
 };
 
 export type Side = "buy" | "sell" | "other";
@@ -62,10 +66,26 @@ export type TimelineLayout<T> = {
   todayX: number | null;
   early: GutterInfo | null;
   late: GutterInfo | null;
-  counts: { buy: number; sell: number; other: number; undated: number; afterFiling: number };
+  counts: {
+    buy: number;
+    sell: number;
+    other: number;
+    undated: number;
+    afterFiling: number;
+    /** Dated rows transcribed from scans, placed or overflowed. */
+    transcribed: number;
+  };
 };
 
-export type GutterInfo = { x: number; count: number; label: string; from: string; to: string };
+export type GutterInfo = {
+  x: number;
+  count: number;
+  /** How many of `count` were transcribed from scans (date as read, not as filed). */
+  transcribed: number;
+  label: string;
+  from: string;
+  to: string;
+};
 
 const DAY_MS = 86_400_000;
 const ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -362,6 +382,7 @@ export function layoutTimeline<T extends TimelineInput>(trades: T[], opts: Layou
     return {
       x: gx,
       count: list.length,
+      transcribed: list.filter((d) => d.t.transcribed).length,
       label: yearSpan(days[0], days[days.length - 1]),
       from: isoFromDay(days[0]),
       to: isoFromDay(days[days.length - 1]),
@@ -386,6 +407,7 @@ export function layoutTimeline<T extends TimelineInput>(trades: T[], opts: Layou
       other: pre.filter((p) => p.side === "other").length,
       undated,
       afterFiling: pre.filter((p) => p.afterFiling).length,
+      transcribed: pre.filter((p) => p.t.transcribed).length,
     },
   };
 }

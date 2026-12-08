@@ -91,6 +91,13 @@ export async function resolveMemberName(name: string): Promise<MemberRef | null>
   return resolveMemberSlug(memberSlug(name));
 }
 
+/** The member a bioguide id names (any filing of theirs), or null. */
+export async function resolveMemberBioguide(id: string): Promise<MemberRef | null> {
+  const bioguideId = id.trim().toUpperCase();
+  const entry = memberIndex(await getDb()).byBioguide.get(bioguideId);
+  return entry ? { name: entry.name, bioguideId, slug: memberSlug(entry.name, bioguideId) } : null;
+}
+
 export type SitemapMember = { name: string; bioguide_id: string | null; last_filed: string | null };
 export type SitemapTicker = { ticker: string; last_filed: string | null };
 

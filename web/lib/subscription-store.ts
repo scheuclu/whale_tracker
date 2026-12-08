@@ -1,4 +1,5 @@
 import { chatUsagePathname } from "./chat-usage";
+import { decodeFollow, encodeFollow, type FollowTarget } from "./notify";
 import { emailSubscriberKey, normalizeEmail } from "./subscription-token";
 import { cleanInsiderCiks, isBioguideId, isWatchTicker, MAX_WATCH_ITEMS } from "./watchlist";
 
@@ -36,6 +37,51 @@ export interface StoredSubscription {
   emailAlerts: boolean;
   /** YYYY-MM-DD of the last daily digest sent to this subscriber. */
   lastSentDate: string | null;
+  /**
+   * How the account came to be, written once when the record is created and
+   * never changed after. Absent on records created before it was kept
+   * (2026-12-08): read that as unknown, or earlier.
+   */
+  origin?: AccountOrigin;
+  /**
+   * The first "Email me" confirmation on an account that already existed,
+   * written once. Never set on an account the box created: its `origin`
+   * says so already.
+   */
+  notifyMeLater?: NotifyMeRecord;
+}
+
+/** `google` / `email`: a sign-in made the account; `notify_me`: a confirmed "Email me" box did (`lib/notify.ts`). */
+export type AccountOrigin = { via: "google" | "email" | "notify_me"; at: string; follow?: string };
+/** When, and the box's follow as `member:P000197`. */
+export type NotifyMeRecord = { at: string; follow: string };
+
+const ORIGIN_VIA = new Set(["google", "email", "notify_me"]);
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
+
+function parseOrigin(raw: unknown): AccountOrigin | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.via !== "string" || !ORIGIN_VIA.has(r.via) || typeof r.at !== "string" || !ISO_RE.test(r.at)) {
+    return undefined;
+  }
+  const follow = r.via === "notify_me" ? decodeFollow(r.follow) : null;
+  return { via: r.via as AccountOrigin["via"], at: r.at, ...(follow ? { follow: encodeFollow(follow) } : {}) };
+}
+
+function parseNotifyMe(raw: unknown): NotifyMeRecord | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const follow = decodeFollow(r.follow);
+  return typeof r.at === "string" && ISO_RE.test(r.at) && follow ? { at: r.at, follow: encodeFollow(follow) } : undefined;
+}
+
+/** The two provenance fields of a record, omitted when absent (JSON keeps no `undefined`). */
+function provenance(s: Pick<StoredSubscription, "origin" | "notifyMeLater"> | null | undefined) {
+  return {
+    ...(s?.origin ? { origin: s.origin } : {}),
+    ...(s?.notifyMeLater ? { notifyMeLater: s.notifyMeLater } : {}),
+  };
 }
 
 export interface ListedSubscriptionBlob {
@@ -126,6 +172,9 @@ export function parseStoredSubscription(body: string): StoredSubscription | null
     weeklyDigest: Boolean(r.weeklyDigest),
     emailAlerts: r.emailAlerts === undefined ? true : Boolean(r.emailAlerts),
     lastSentDate,
+    // Parsed here, or the next write of a record (every write starts from a
+    // parsed one) would drop them.
+    ...provenance({ origin: parseOrigin(r.origin), notifyMeLater: parseNotifyMe(r.notifyMeLater) }),
   };
 }
 
@@ -209,6 +258,7 @@ export async function upsertSubscription(
             ? existing.emailAlerts
             : true,
       lastSentDate: existing ? existing.lastSentDate : null,
+      ...provenance(existing),
     };
 
     const status = await backend.write(pathname, JSON.stringify(next), existingRes?.etag);
@@ -290,17 +340,26 @@ async function mutateSubscription(
  * marked verified, and whatever the reader followed on this device before
  * signing in is merged into the account. A new account emails a daily digest
  * of its follows (the sign-in page says so); an existing one keeps its
- * settings, including a previous unsubscribe.
+ * settings, including a previous unsubscribe — unless `notifyMe`: the link
+ * confirmed an "Email me" box (`lib/notify.ts`), whose whole request was to
+ * be emailed, so a previous unsubscribe is lifted.
+ *
+ * A new record notes how it came to be (`origin`: the sign-in `method`, or
+ * the box and its follow). An existing record's first box confirmation is
+ * noted once in `notifyMeLater`, unless the box created it. Neither is ever
+ * rewritten by a later sign-in.
  */
 export async function signInAccount(
   backend: SubscriptionBlobBackend,
   secret: string,
   email: string,
   local: { members?: string[]; tickers?: string[]; insiders?: string[] } = {},
-  now = new Date()
+  now = new Date(),
+  options: { method?: "google" | "email"; notifyMe?: FollowTarget | null } = {}
 ): Promise<StoredSubscription> {
   const norm = normalizeEmail(email);
   if (!norm) throw new Error("Invalid email");
+  const box = options.notifyMe ?? null;
   const sub = await mutateSubscription(
     backend,
     secret,
@@ -317,8 +376,20 @@ export async function signInAccount(
       insiders: cleanInsiderCiks([...(existing?.insiders ?? []), ...(local.insiders ?? [])]),
       clusters: existing?.clusters ?? false,
       weeklyDigest: existing?.weeklyDigest ?? false,
-      emailAlerts: existing?.emailAlerts ?? true,
+      emailAlerts: box ? true : (existing?.emailAlerts ?? true),
       lastSentDate: existing?.lastSentDate ?? null,
+      ...(existing
+        ? provenance({
+            origin: existing.origin,
+            notifyMeLater:
+              existing.notifyMeLater ??
+              (box && existing.origin?.via !== "notify_me" ? { at: nowIso, follow: encodeFollow(box) } : undefined),
+          })
+        : {
+            origin: box
+              ? { via: "notify_me" as const, at: nowIso, follow: encodeFollow(box) }
+              : { via: options.method ?? "email", at: nowIso },
+          }),
     }),
     now
   );

@@ -240,7 +240,9 @@ def _congress(conn: sqlite3.Connection, config: Config, d: Digest,
                 r["amount_exact_cents"] is not None or r["amount_min_cents"] is not None):
             candidates.append(dict(r))
 
-        delay = stats.disclosure_delay_days(r["tx_date"], r["filing_date"])
+        # A transcribed trade date is a model's reading: no delay, never late.
+        delay = stats.disclosure_delay_days(r["tx_date"], r["filing_date"],
+                                            transcribed=not priced)
         if delay is not None and delay > STOCK_ACT_DEADLINE_DAYS:
             entry = late.setdefault(r["filing_id"], LateFiler(
                 member=member, chamber=r["member_chamber"] or r["chamber"],

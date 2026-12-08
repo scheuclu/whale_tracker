@@ -170,14 +170,50 @@ export function sinceClause(days?: number): string {
 }
 
 /**
+ * Rows read by transcribing a scanned paper filing (`filings.parse_method`
+ * is 'vision'). They count as trades and toward member and ticker lists, but
+ * contribute nothing to any volume sum: the amount is a checkbox read off a
+ * scan, not a bracket parsed from a filed text layer. Nor do their dates
+ * enter any figure (`MEASURED_TX_DATE`, `DISCLOSURE_DELAY`, `LAG`). Mirrors
+ * `is_transcribed` / `counts_toward_volume` in src/whale/stats.py — keep the
+ * two in agreement. Every query here joins `filings f`, which is what makes
+ * this a row test.
+ */
+export const TRANSCRIBED = `COALESCE(f.parse_method, '') = 'vision'`;
+
+/**
+ * The row's trade date where a figure may use it: NULL for a transcribed row.
+ * A scan's dates are a vision model's reading, and nothing checks them the way
+ * the grid reader checks its amount: the model read a typed "01/21/2026" as
+ * 2016 across a whole filing, and 2026 as 2020–2024 on others, which ranked
+ * three members as years late. So a transcribed date is shown on its row,
+ * marked, and enters no delay, lateness, first/last trade date or coverage
+ * span. Use this, never `t.tx_date`, wherever a date becomes a figure.
+ */
+export const MEASURED_TX_DATE = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.tx_date END`;
+
+/**
  * Days from trade to disclosure — the STOCK Act's 45-day clock. Measured to
  * the date the report reached the Clerk, NOT the report's "Notification Date"
  * column: a member trading their own account is notified the same day, so
  * that column reads zero however long the filing actually took.
  *
  * NULL when the dates contradict each other; reporting "-339 days" would
- * present a filer's typo as a fact. Mirrors `disclosure_delay_days` in
- * src/whale/stats.py — keep the two in agreement.
+ * present a filer's typo as a fact. NULL for a transcribed row too: its trade
+ * date is a model's reading (`MEASURED_TX_DATE`). Mirrors
+ * `disclosure_delay_days` in src/whale/stats.py — keep the two in agreement.
+ * Every congressional query uses this, never the plain `DELAY` below
+ * (transcribed-dates.test.ts holds the congressional modules to it).
+ */
+export const DISCLOSURE_DELAY = `CASE WHEN julianday(f.filing_date) >= julianday(${MEASURED_TX_DATE})
+     THEN CAST(julianday(f.filing_date) - julianday(t.tx_date) AS INTEGER) END`;
+
+/**
+ * The plain trade → filing gap, with no transcription test: for tables that
+ * have no `parse_method` and nothing transcribed. The Form 4 trade list
+ * (insider-queries.ts) reads its `delay_days` with it under this name, which
+ * is why the name stays. Never use it on congressional rows: a scan's date is
+ * a model's reading (`DISCLOSURE_DELAY`).
  */
 export const DELAY = `CASE WHEN julianday(f.filing_date) >= julianday(t.tx_date)
      THEN CAST(julianday(f.filing_date) - julianday(t.tx_date) AS INTEGER) END`;
@@ -194,34 +230,35 @@ export const STOCK_ACT_DEADLINE_DAYS = 45;
  * compares as NULL, so it is never late; the same rows the politicians
  * tiles count with their inline `> 45`.
  */
-export const LATE = `(${DELAY}) > ${STOCK_ACT_DEADLINE_DAYS}`;
+export const LATE = `(${DISCLOSURE_DELAY}) > ${STOCK_ACT_DEADLINE_DAYS}`;
 
-/** Days until the member learned of the trade. Not a compliance measure. */
-const LAG = `CASE WHEN julianday(t.notification_date) >= julianday(t.tx_date)
+/** Days until the member learned of the trade. Not a compliance measure.
+ *  NULL for a transcribed row, whose two dates are both the model's reading.
+ *  Mirrors `notification_lag_days` in src/whale/stats.py. */
+export const LAG = `CASE WHEN julianday(t.notification_date) >= julianday(${MEASURED_TX_DATE})
      THEN CAST(julianday(t.notification_date) - julianday(t.tx_date) AS INTEGER) END`;
 
 /**
- * Rows read by transcribing a scanned paper filing (`filings.parse_method`
- * is 'vision'). They count as trades and toward member and ticker lists, but
- * contribute nothing to any volume sum: the amount is a checkbox read off a
- * scan, not a bracket parsed from a filed text layer. Mirrors
- * `counts_toward_volume` in src/whale/stats.py — keep the two in agreement.
- * Every query here joins `filings f`, which is what makes this a row test.
+ * 1 when the filing's own trade and notification dates contradict each other
+ * ("date as filed"). Never for a transcribed row: a contradiction there may be
+ * the model's misreading, not the filer's, so the row is marked as transcribed
+ * instead of "as filed".
  */
-export const TRANSCRIBED = `COALESCE(f.parse_method, '') = 'vision'`;
+export const DATES_INCONSISTENT = `CASE WHEN NOT ${TRANSCRIBED}
+          AND julianday(t.notification_date) < julianday(t.tx_date) THEN 1 ELSE 0 END`;
 
 /** The row's disclosed floor, ceiling and exact figure — NULL when the row
  *  is transcribed and may not enter a total. */
-const VOL_MIN = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.amount_min_cents END`;
+export const VOL_MIN = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.amount_min_cents END`;
 const VOL_MAX = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.amount_max_cents END`;
 const VOL_EXACT = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.amount_exact_cents END`;
 
 /** A counted row in the open-ended top bracket: it makes the total's upper
  *  bound unknowable. A transcribed row never does — it is not in the total. */
-const OPEN_ENDED = `(NOT ${TRANSCRIBED} AND t.amount_max_cents IS NULL AND t.amount_exact_cents IS NULL)`;
+export const OPEN_ENDED = `(NOT ${TRANSCRIBED} AND t.amount_max_cents IS NULL AND t.amount_exact_cents IS NULL)`;
 
 /** SUM of the disclosed ceilings, or NULL once any row is open-ended. */
-const VOLUME_MAX = `CASE WHEN SUM(${OPEN_ENDED}) > 0 THEN NULL
+export const VOLUME_MAX = `CASE WHEN SUM(${OPEN_ENDED}) > 0 THEN NULL
        ELSE SUM(COALESCE(${VOL_MAX}, ${VOL_EXACT}, 0)) END`;
 
 /**
@@ -264,7 +301,7 @@ export async function getTickers(
               ${VOLUME_MAX} AS volume_max,
               SUM(COALESCE(${MID},0)) AS volume_mid,
               SUM(${TRANSCRIBED}) AS transcribed,
-              MAX(t.tx_date) AS last_tx_date
+              MAX(${MEASURED_TX_DATE}) AS last_tx_date
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        WHERE f.status IN ${COUNTED} AND t.ticker IS NOT NULL AND t.ticker != ''
@@ -293,7 +330,7 @@ export async function getConsensusTickers(days = 90, limit = 12): Promise<Ticker
               NULL AS volume_max,
               SUM(COALESCE(${MID},0)) AS volume_mid,
               SUM(${TRANSCRIBED}) AS transcribed,
-              MAX(t.tx_date) AS last_tx_date
+              MAX(${MEASURED_TX_DATE}) AS last_tx_date
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        WHERE f.status IN ${COUNTED} AND t.ticker IS NOT NULL AND t.ticker != ''
@@ -353,6 +390,14 @@ function transactionWhere(opts: TransactionFilters): { sql: string; params: unkn
     where.push("t.tx_date <= ?");
     params.push(opts.to);
   }
+  if (opts.filedFrom) {
+    where.push("f.filing_date >= ?");
+    params.push(opts.filedFrom);
+  }
+  if (opts.filedTo) {
+    where.push("f.filing_date <= ?");
+    params.push(opts.filedTo);
+  }
   if (opts.transcribed === "only") where.push(TRANSCRIBED);
   if (opts.transcribed === "exclude") where.push(`NOT ${TRANSCRIBED}`);
   if (opts.watch && (opts.watch.members.length > 0 || opts.watch.tickers.length > 0)) {
@@ -370,12 +415,22 @@ function transactionWhere(opts: TransactionFilters): { sql: string; params: unkn
   return { sql: where.join(" AND "), params };
 }
 
+const TRANSACTION_ORDER = {
+  trade: "t.tx_date DESC, t.id DESC",
+  filed: "f.filing_date DESC, t.id DESC",
+  amount: `COALESCE(t.amount_exact_cents, t.amount_min_cents) DESC,
+           (t.amount_max_cents IS NULL AND t.amount_exact_cents IS NULL) DESC,
+           t.amount_max_cents DESC, f.filing_date DESC, t.id DESC`,
+} as const;
+
 export async function getTransactions(
   opts: TransactionFilters & {
     /** Only rows whose text named an option contract (the ticker page's Options section). */
     options?: boolean;
-    /** "filed": newest disclosure first (the landing page). Default: newest trade date first. */
-    order?: "trade" | "filed";
+    /** "filed": newest disclosure first (the landing page). "amount": the
+     *  largest disclosed bracket first, by its floor, an open-ended one first
+     *  among equal floors (the weekly recap). Default: newest trade date first. */
+    order?: "trade" | "filed" | "amount";
     limit?: number;
     offset?: number;
   } = {}
@@ -400,10 +455,9 @@ export async function getTransactions(
               p.party, p.state, p.district, p.chamber,
               p.bioguide_id,
               f.pdf_url, f.filing_date,
-              ${DELAY} AS delay_days,
+              ${DISCLOSURE_DELAY} AS delay_days,
               ${LAG} AS lag_days,
-              CASE WHEN julianday(t.notification_date) < julianday(t.tx_date)
-                   THEN 1 ELSE 0 END AS dates_inconsistent,
+              ${DATES_INCONSISTENT} AS dates_inconsistent,
               ${TRANSCRIBED} AS transcribed,
               f.doc_id,
               ${sectors ? SECTOR_COLS : NO_SECTOR_COLS},
@@ -413,7 +467,7 @@ export async function getTransactions(
        LEFT JOIN politicians p ON p.id = t.politician_id
        ${sectors ? SECTOR_JOIN : ""}
        WHERE ${where.join(" AND ")}
-       ORDER BY ${opts.order === "filed" ? "f.filing_date DESC, t.id DESC" : "t.tx_date DESC, t.id DESC"}
+       ORDER BY ${TRANSACTION_ORDER[opts.order ?? "trade"]}
        LIMIT ? OFFSET ?`
     )
     .all(...params) as TransactionRow[];
@@ -472,7 +526,10 @@ export type MemberSearchRow = {
   chamber: string | null;
   trades: number;
   tickers: number;
+  /** NULL when every trade is transcribed: a scan's date is no one's last trade. */
   last_tx_date: string | null;
+  /** Rows transcribed from scans, so a NULL `last_tx_date` can say why. */
+  transcribed: number;
 };
 
 /**
@@ -489,7 +546,8 @@ export async function searchMembers(q: string, limit = 20): Promise<MemberSearch
               MAX(p.bioguide_id) AS bioguide_id,
               COUNT(*) AS trades,
               COUNT(DISTINCT t.ticker) AS tickers,
-              MAX(t.tx_date) AS last_tx_date
+              MAX(${MEASURED_TX_DATE}) AS last_tx_date,
+              SUM(${TRANSCRIBED}) AS transcribed
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        LEFT JOIN politicians p ON p.id = t.politician_id
@@ -554,7 +612,7 @@ export async function searchTickers(q: string, limit = 20): Promise<TickerSearch
               MIN(t.asset_name) AS asset_name,
               COUNT(DISTINCT t.politician_id) AS politicians,
               COUNT(*) AS trades,
-              MAX(t.tx_date) AS last_tx_date
+              MAX(${MEASURED_TX_DATE}) AS last_tx_date
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        WHERE f.status IN ${COUNTED} AND t.ticker IS NOT NULL AND t.ticker != ''
@@ -592,9 +650,9 @@ export async function getPoliticians(
               ${VOLUME_MAX} AS volume_max,
               SUM(COALESCE(${MID},0)) AS volume_mid,
               SUM(${TRANSCRIBED}) AS transcribed,
-              AVG(${DELAY}) AS avg_delay,
+              AVG(${DISCLOSURE_DELAY}) AS avg_delay,
               AVG(${LAG}) AS avg_lag,
-              SUM(CASE WHEN ${DELAY} > 45 THEN 1 ELSE 0 END) AS late_count
+              SUM(CASE WHEN ${DISCLOSURE_DELAY} > 45 THEN 1 ELSE 0 END) AS late_count
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        LEFT JOIN politicians p ON p.id = t.politician_id
@@ -627,7 +685,7 @@ export async function getPoliticianTotals(): Promise<PoliticianTotals> {
          SELECT COALESCE(p.full_name, f.filer_name) AS member_name,
                 SUM(COALESCE(${MID},0)) AS volume_mid,
                 SUM(${TRANSCRIBED}) AS transcribed,
-                SUM(CASE WHEN ${DELAY} > 45 THEN 1 ELSE 0 END) AS late_count
+                SUM(CASE WHEN ${DISCLOSURE_DELAY} > 45 THEN 1 ELSE 0 END) AS late_count
          FROM transactions t
          JOIN filings f ON f.id = t.filing_id
          LEFT JOIN politicians p ON p.id = t.politician_id
@@ -675,11 +733,11 @@ export async function getPoliticianDetail(member: string): Promise<PoliticianDet
               ${VOLUME_MAX} AS volume_max,
               SUM(COALESCE(${MID},0)) AS volume_mid,
               SUM(${TRANSCRIBED}) AS transcribed,
-              AVG(${DELAY}) AS avg_delay,
+              AVG(${DISCLOSURE_DELAY}) AS avg_delay,
               AVG(${LAG}) AS avg_lag,
-              SUM(CASE WHEN ${DELAY} > 45 THEN 1 ELSE 0 END) AS late_count,
-              MIN(t.tx_date) AS first_tx_date,
-              MAX(t.tx_date) AS last_tx_date
+              SUM(CASE WHEN ${DISCLOSURE_DELAY} > 45 THEN 1 ELSE 0 END) AS late_count,
+              MIN(${MEASURED_TX_DATE}) AS first_tx_date,
+              MAX(${MEASURED_TX_DATE}) AS last_tx_date
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        LEFT JOIN politicians p ON p.id = t.politician_id
@@ -719,7 +777,7 @@ export async function getPoliticianTickers(member: string, limit = 40): Promise<
               ${VOLUME_MAX} AS volume_max,
               SUM(COALESCE(${MID},0)) AS volume_mid,
               SUM(${TRANSCRIBED}) AS transcribed,
-              MAX(t.tx_date) AS last_tx_date
+              MAX(${MEASURED_TX_DATE}) AS last_tx_date
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        LEFT JOIN politicians p ON p.id = t.politician_id
@@ -847,7 +905,7 @@ export async function getTickerMembers(ticker: string, days?: number, limit = 40
               ${VOLUME_MAX} AS volume_max,
               SUM(COALESCE(${MID},0)) AS volume_mid,
               SUM(${TRANSCRIBED}) AS transcribed,
-              MAX(t.tx_date) AS last_tx_date
+              MAX(${MEASURED_TX_DATE}) AS last_tx_date
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        LEFT JOIN politicians p ON p.id = t.politician_id
@@ -1015,6 +1073,14 @@ export async function getPipeline(): Promise<Pipeline> {
 // days — so each query must reconcile with `getPoliticianTotals` (see
 // late.test.ts). The report's "Notification Date" column is never used: it
 // reads 0 for a member trading their own account.
+//
+// A transcribed row has no delay (`DISCLOSURE_DELAY`), so it is never late and never in
+// a share's denominator: shares are over `MEASURED` rows, and the rows left
+// out are counted (`LateTotals.transcribed_*`) so the view can say so.
+
+/** A row whose disclosure delay is known: dated as filed in text, and not
+ *  contradicted by its own filing date. The denominator of every late share. */
+export const MEASURED = `(${DISCLOSURE_DELAY}) IS NOT NULL`;
 
 export type LateMemberRow = {
   member_name: string;
@@ -1024,6 +1090,8 @@ export type LateMemberRow = {
   chamber: string | null;
   /** Every counted trade by the member, late or not. */
   trades: number;
+  /** The trades with a known delay (`MEASURED`): the late share's denominator. */
+  measured_trades: number;
   late_count: number;
   /** Distinct filings that carried at least one late trade. */
   late_filings: number;
@@ -1050,10 +1118,11 @@ export async function getLateMembers(limit = 60): Promise<LateMemberRow[]> {
               p.party, p.state, p.district, p.chamber,
               MAX(p.bioguide_id) AS bioguide_id,
               COUNT(*) AS trades,
+              SUM(${MEASURED}) AS measured_trades,
               SUM(CASE WHEN ${LATE} THEN 1 ELSE 0 END) AS late_count,
               COUNT(DISTINCT CASE WHEN ${LATE} THEN f.id END) AS late_filings,
-              MAX(CASE WHEN ${LATE} THEN ${DELAY} END) AS worst_delay,
-              AVG(CASE WHEN ${LATE} THEN ${DELAY} END) AS avg_late_delay,
+              MAX(CASE WHEN ${LATE} THEN ${DISCLOSURE_DELAY} END) AS worst_delay,
+              AVG(CASE WHEN ${LATE} THEN ${DISCLOSURE_DELAY} END) AS avg_late_delay,
               MAX(CASE WHEN ${LATE} THEN f.filing_date END) AS last_late_filing
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
@@ -1072,6 +1141,8 @@ export type LateMonthRow = {
   month: string;
   filings: number;
   trades: number;
+  /** The month's trades with a known delay (`MEASURED`): the share's denominator. */
+  measured_trades: number;
   late_trades: number;
   late_filings: number;
   members_late: number;
@@ -1091,6 +1162,7 @@ export async function getLateMonthly(): Promise<LateMonthRow[]> {
       `SELECT substr(f.filing_date, 1, 7) AS month,
               COUNT(DISTINCT f.id) AS filings,
               COUNT(*) AS trades,
+              SUM(${MEASURED}) AS measured_trades,
               SUM(CASE WHEN ${LATE} THEN 1 ELSE 0 END) AS late_trades,
               COUNT(DISTINCT CASE WHEN ${LATE} THEN f.id END) AS late_filings,
               COUNT(DISTINCT CASE WHEN ${LATE} THEN COALESCE(p.full_name, f.filer_name) END)
@@ -1106,8 +1178,13 @@ export async function getLateMonthly(): Promise<LateMonthRow[]> {
 }
 
 export type LateTotals = {
+  /** Every counted trade, measured or not. */
   trades: number;
   filings: number;
+  /** Trades with a known delay (`MEASURED`): what a late share is a share of. */
+  measured_trades: number;
+  /** Members with at least one measured trade: what "members late" is out of. */
+  members_measured: number;
   late_trades: number;
   /** Filings with at least one late trade. */
   late_filings: number;
@@ -1115,6 +1192,13 @@ export type LateTotals = {
    *  leads with "late by N days" for. */
   all_late_filings: number;
   worst_delay: number | null;
+  /** Rows and filings transcribed from paper scans: their dates are a
+   *  model's reading, so they are left out of every figure here. */
+  transcribed_trades: number;
+  transcribed_filings: number;
+  /** Members whose every counted trade is transcribed: none of their
+   *  filings can be measured, so they are in no late figure at all. */
+  transcribed_only_members: number;
 };
 
 /** Headline figures for the late view, over the whole dataset. */
@@ -1125,19 +1209,36 @@ export async function getLateTotals(): Promise<LateTotals> {
       `WITH per_filing AS (
          SELECT f.id,
                 COUNT(*) AS trades,
+                SUM(${MEASURED}) AS measured,
+                SUM(${TRANSCRIBED}) AS transcribed,
                 SUM(CASE WHEN ${LATE} THEN 1 ELSE 0 END) AS late,
-                MAX(${DELAY}) AS worst
+                MAX(${DISCLOSURE_DELAY}) AS worst
          FROM transactions t
          JOIN filings f ON f.id = t.filing_id
          WHERE f.status IN ${COUNTED}
          GROUP BY f.id
+       ),
+       per_member AS (
+         SELECT COUNT(*) AS trades,
+                SUM(${MEASURED}) AS measured,
+                SUM(${TRANSCRIBED}) AS transcribed
+         FROM transactions t
+         JOIN filings f ON f.id = t.filing_id
+         LEFT JOIN politicians p ON p.id = t.politician_id
+         WHERE f.status IN ${COUNTED}
+         GROUP BY COALESCE(p.full_name, f.filer_name)
        )
        SELECT COALESCE(SUM(trades), 0) AS trades,
               COUNT(*) AS filings,
+              COALESCE(SUM(measured), 0) AS measured_trades,
+              (SELECT COUNT(*) FROM per_member WHERE measured > 0) AS members_measured,
               COALESCE(SUM(late), 0) AS late_trades,
               COALESCE(SUM(late > 0), 0) AS late_filings,
               COALESCE(SUM(late = trades), 0) AS all_late_filings,
-              MAX(worst) AS worst_delay
+              MAX(worst) AS worst_delay,
+              COALESCE(SUM(transcribed), 0) AS transcribed_trades,
+              COALESCE(SUM(transcribed > 0), 0) AS transcribed_filings,
+              (SELECT COUNT(*) FROM per_member WHERE transcribed = trades) AS transcribed_only_members
        FROM per_filing`
     )
     .get() as LateTotals;
@@ -1192,10 +1293,9 @@ export async function getLateFilings(limit = 25): Promise<LateFiling[]> {
               p.party, p.state, p.district, p.bioguide_id,
               COALESCE(p.chamber, f.chamber) AS chamber,
               f.pdf_url, f.filing_date,
-              ${DELAY} AS delay_days,
+              ${DISCLOSURE_DELAY} AS delay_days,
               ${LAG} AS lag_days,
-              CASE WHEN julianday(t.notification_date) < julianday(t.tx_date)
-                   THEN 1 ELSE 0 END AS dates_inconsistent,
+              ${DATES_INCONSISTENT} AS dates_inconsistent,
               ${TRANSCRIBED} AS transcribed,
               f.doc_id,
               f.id AS filing_id,
@@ -1369,9 +1469,9 @@ export async function getCommitteeMembers(id: string): Promise<CommitteeMemberRo
                 SUM(t.action IN ('sale','sale_partial')) AS sells,
                 SUM(COALESCE(${MID},0)) AS volume_mid,
                 SUM(${TRANSCRIBED}) AS transcribed,
-                AVG(${DELAY}) AS avg_delay,
+                AVG(${DISCLOSURE_DELAY}) AS avg_delay,
                 AVG(${LAG}) AS avg_lag,
-                SUM(CASE WHEN ${DELAY} > 45 THEN 1 ELSE 0 END) AS late_count
+                SUM(CASE WHEN ${DISCLOSURE_DELAY} > 45 THEN 1 ELSE 0 END) AS late_count
          FROM transactions t
          JOIN filings f ON f.id = t.filing_id
          LEFT JOIN politicians p ON p.id = t.politician_id

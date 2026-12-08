@@ -268,7 +268,9 @@ const searchTool: DataTool = {
             chamber: m.chamber,
             trades: m.trades,
             tickers: m.tickers,
+            // Measured dates only: null when every trade is transcribed.
             last_trade_date: m.last_tx_date,
+            transcribed_trades: m.transcribed,
             url: abs(memberHref(m.member_name, m.bioguide_id)),
           })),
           members_without_disclosed_trades: roster.map((r) => ({

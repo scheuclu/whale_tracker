@@ -1,3 +1,4 @@
+import { decodeFollow, type FollowTarget } from "./notify";
 import { normalizeEmail } from "./subscription-token";
 import { receivesDigest, type StoredSubscription } from "./subscription-store";
 
@@ -33,7 +34,29 @@ export type SignupWeek = {
   /** Monday of the ISO week, YYYY-MM-DD (UTC). */
   week: string;
   signups: number;
+  /** Of those, accounts the "Email me" box created. */
+  viaNotifyMe: number;
 };
+
+/**
+ * How an account came to be, from its `origin` / `notifyMeLater`
+ * (lib/subscription-store.ts): the box created it (`notify_me`), an existing
+ * account used the box later (`notify_me_later`), a plain sign-in created it,
+ * or the record predates the field (`unknown`). `at` and `follow` are the
+ * box's when it was involved, else the signup's.
+ */
+export type AccountSource = {
+  kind: "notify_me" | "notify_me_later" | "google" | "email" | "unknown";
+  at: string | null;
+  follow: FollowTarget | null;
+};
+
+export function accountSource(a: StoredSubscription): AccountSource {
+  if (a.origin?.via === "notify_me") return { kind: "notify_me", at: a.origin.at, follow: decodeFollow(a.origin.follow) };
+  if (a.notifyMeLater) return { kind: "notify_me_later", at: a.notifyMeLater.at, follow: decodeFollow(a.notifyMeLater.follow) };
+  if (a.origin) return { kind: a.origin.via, at: a.origin.at, follow: null };
+  return { kind: "unknown", at: null, follow: null };
+}
 
 export type AccountsSummary = {
   total: number;
@@ -48,6 +71,10 @@ export type AccountsSummary = {
   weeklyDigest: number;
   newLast7Days: number;
   newLast30Days: number;
+  /** Accounts the "Email me" box created; of them, those the digest sender emails; existing accounts that used it later. */
+  viaNotifyMe: number;
+  viaNotifyMeDigest: number;
+  notifyMeLater: number;
   /** Oldest → newest, `weeks` long, ending with the current week; empty weeks are 0. */
   signupsByWeek: SignupWeek[];
   members: FollowCount[];
@@ -81,8 +108,8 @@ export function summarizeAccounts(accounts: StoredSubscription[], now = new Date
   const nowMs = now.getTime();
   const thisWeek = weekStart(nowMs);
   const firstWeek = thisWeek - (weeks - 1) * 7 * DAY_MS;
-  const byWeek = new Map<number, number>();
-  for (let w = firstWeek; w <= thisWeek; w += 7 * DAY_MS) byWeek.set(w, 0);
+  const byWeek = new Map<number, { signups: number; viaNotifyMe: number }>();
+  for (let w = firstWeek; w <= thisWeek; w += 7 * DAY_MS) byWeek.set(w, { signups: 0, viaNotifyMe: 0 });
 
   let newLast7Days = 0;
   let newLast30Days = 0;
@@ -92,9 +119,13 @@ export function summarizeAccounts(accounts: StoredSubscription[], now = new Date
     const age = nowMs - created;
     if (age >= 0 && age < 7 * DAY_MS) newLast7Days++;
     if (age >= 0 && age < 30 * DAY_MS) newLast30Days++;
-    const w = weekStart(created);
-    if (byWeek.has(w)) byWeek.set(w, byWeek.get(w)! + 1);
+    const week = byWeek.get(weekStart(created));
+    if (week) {
+      week.signups++;
+      if (a.origin?.via === "notify_me") week.viaNotifyMe++;
+    }
   }
+  const viaBox = accounts.filter((a) => a.origin?.via === "notify_me");
 
   return {
     total: accounts.length,
@@ -106,7 +137,10 @@ export function summarizeAccounts(accounts: StoredSubscription[], now = new Date
     weeklyDigest: accounts.filter((a) => a.weeklyDigest).length,
     newLast7Days,
     newLast30Days,
-    signupsByWeek: [...byWeek].map(([w, signups]) => ({ week: new Date(w).toISOString().slice(0, 10), signups })),
+    viaNotifyMe: viaBox.length,
+    viaNotifyMeDigest: viaBox.filter(receivesDigest).length,
+    notifyMeLater: accounts.filter((a) => a.origin?.via !== "notify_me" && a.notifyMeLater).length,
+    signupsByWeek: [...byWeek].map(([w, c]) => ({ week: new Date(w).toISOString().slice(0, 10), ...c })),
     members: countFollows(accounts.map((a) => a.members)),
     tickers: countFollows(accounts.map((a) => a.tickers)),
     insiders: countFollows(accounts.map((a) => a.insiders)),

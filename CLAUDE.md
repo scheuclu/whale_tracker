@@ -37,6 +37,15 @@ interactions should be instrumented with custom events:
   before `<Analytics />` has defined `window.va`, which is every event fired
   while a page starts up. `trackEvent` defines the SDK's queue first. Until it
   did (2026-11-03), production had recorded no `sign_in_complete` at all.
+- Analytics is mounted only through `app/site-analytics.tsx`, whose
+  `beforeSend` (`lib/analytics-filter.ts`) drops the page view and events of
+  a browser that contradicts itself: `Chrome/N` in the UA but another
+  Chromium version in `navigator.userAgentData`, a Firefox/Safari UA with
+  `userAgentData`, desktop Chrome without it, a Windows/macOS UA on another
+  `navigator.platform`, a HeadlessChrome brand, webdriver. From 2026-11-20
+  scrapers that rotate their UA made up nearly all counted views. Rules are
+  contradictions only, never behaviour: "no referrer, one page view, a deep
+  page" is also a reader opening a Telegram or X alert. Nothing is blocked.
 
 ## Non-negotiable: amounts are ranges
 
@@ -142,14 +151,36 @@ parser stays faithful to the PDF and the UI flags the row rather than
   trade: someone trading their own account is notified same-day, so that column
   reads 0 however long the filing took, and using it halves the apparent
   lateness. Both are kept — `disclosure_delay_days` and `notification_lag_days`
-  in `stats.py`, mirrored by `DELAY`/`LAG` in `web/lib/queries.ts`. Keep the
-  Python and SQL definitions in agreement.
+  in `stats.py`, mirrored by `DISCLOSURE_DELAY`/`LAG` in `web/lib/queries.ts`.
+  Keep the Python and SQL definitions in agreement. Both are NULL for a
+  transcribed row (below). The plain `DELAY` fragment has no transcription
+  test and exists only because the Form 4 trade list reads it under that
+  name (insider tables have no `parse_method`); a congressional query never
+  uses it (`web/lib/transcribed-dates.test.ts` scans for it).
 - Scanned-PDF transcription (`vision.enabled`) is **on since 2026-10-17**, and
   only because transcribed rows are quarantined from every volume figure,
   cluster and value floor (https://github.com/scheuclu/whale_tracker/issues/1, #42). It was off until that
   quarantine existed. The quarantine is the condition, not a detail: a
   transcribed row must never enter a total, and the grid reader, not the
-  model, decides amount and type. Vision off plus a stored key is a
+  model, decides amount and type. **Its dates are quarantined too** (since
+  2026-12-08): nothing checks the model's reading of a date, and it had read
+  a typed "01/21/2026" as 2016 across McCaul's 51-row February filing and
+  2026 as 2020–2024 on others, which ranked three members as up to ten years
+  late (3,693 / 2,220 / 1,873 days). So a transcribed row has no disclosure
+  delay or notification lag (`stats.disclosure_delay_days(...,
+  transcribed=)`, `DISCLOSURE_DELAY`), is never late, never takes a filing's
+  late prefix or `late_filing` marker, and bounds no first/last trade date
+  (`MEASURED_TX_DATE`: member spans, "last traded", coverage). It is still
+  shown on its row, its date marked "date unverified" with the scan linked.
+  Late shares are over measured rows (`MEASURED`), and the late view says
+  how many transcribed rows and paper-only members it leaves out: they are
+  unmeasured, not on time. "Reproduce what was filed" does not protect a
+  model's year; but nor is a year ever corrected — no plausibility rule
+  either: a one-year misread looks exactly like a real catch-up filing (Keith
+  Self's form does print 01/10/25, Tracey Mann's 08/20/2024). Windows by
+  trade date (last 30/90 days, trades per month) still place a transcribed
+  row where it was read; they count trades and sum nothing, a stated gap.
+  Vision off plus a stored key is a
   legitimate state for debugging; the filings then wait as `failed`/`scanned`
   and are re-queued by `pipeline.retry_scanned` when it is turned back on.
   Model time per run is capped by `vision.budget_seconds` (480 s; scans past
@@ -297,6 +328,26 @@ parser stays faithful to the PDF and the UI flags the row rather than
   written oldest → newest, so an aborted run loses nothing and re-fetches
   nothing. Do not "fix" a stuck run by resetting the cursor — run
   `backfill-insiders` for the range instead.
+- **History from before the live feed** (first feed day 2026-09-10) is
+  `insiders.load_history`: `backfill-insiders --history --from D`, or the
+  dispatch-only `insider-history.yml` (45 minutes a run, same concurrency
+  group as the poll, dispatch again with the same day to continue). It walks
+  **newest day first** from the feed's first day, so what is loaded is one
+  unbroken span ending where the live record begins (no hole for monthly
+  figures, and `MIN(filing_date)` is the track record's true history start);
+  its progress is `edgar_history_from`, never `edgar_backfill_through`, which
+  the gap repair writes. Everything it stores is `backfilled` whatever its
+  date, and it never walks inside a cluster window
+  (`history_newest_day`), so none of it can be announced.
+- **Size is the binding limit on history.** The database is committed on every
+  poll run; GitHub refuses a push containing a file over 100 MB, and the
+  dashboard's contents-API read serves at most 100 MB. Past that, every run's
+  commit fails *after* its Telegram messages went out, so the next run
+  re-sends them. A kept filing costs ~2.6 KB (footnote text is half of it),
+  a month of history 5–9 MB (Oct / Nov 2026 measured), and the file grew from
+  23 MB to 37 MB between 2026-11-01 and 2026-12-07 on its own. `load_history`
+  stops before a day once the file reaches `--max-db-mb` (default 65): raise
+  it only together with a plan for the growth.
 - The feed caps at 2000 entries (~2 business days); the daily `form.idx` is the
   gap-free source. SEC allows 10 req/s and requires a contact e-mail in the
   User-Agent (`EDGAR_USER_AGENT`); undeclared clients get an HTML refusal page,
@@ -452,8 +503,12 @@ parser stays faithful to the PDF and the UI flags the row rather than
   population-free). Insider rows are excluded only for no ticker or dates as
   filed (`stats.insider_track_row_exclusion`). Never rows in the
   congressional tables, never one ranking. Manual fill:
-  `whale track-record --insiders`. The stored Form 4 history starts
-  2026-09-10, so ranks appear only once 90-trading-day horizons mature.
+  `whale track-record --insiders`. The live Form 4 record starts 2026-09-10;
+  ranks at the default 90-day horizon need decisions older than ~130
+  calendar days, so until they mature they come only from history loaded by
+  `insider-history.yml` (see *SEC Form 4*). After a load, the poll runs'
+  track step fetches a series for every insider ticker again (~2,100, 0.5 s
+  each, 240 s a run) before the new decisions are scored.
 
 ## Public X posts (`x`, `xpost.py`)
 
@@ -462,17 +517,47 @@ parser stays faithful to the PDF and the UI flags the row rather than
   pair expires in 2 h and its refresh token rotates on every use, which a
   scheduled job cannot persist. Secrets `X_API_KEY`, `X_API_SECRET`,
   `X_ACCESS_TOKEN`, `X_ACCESS_TOKEN_SECRET` in sops and GitHub Actions.
-- **A mirror of the alert log, not a delivery path.** `xpost.sync` runs after
-  every message step and posts `alerts` rows it has not handled, recording
-  each in `x_posts` (schema 18): posted, failed (tried again next run), or
-  skipped (not a kind the feed carries). Telegram never waits on it and it
-  never raises into the run. A dry run composes the posts and records nothing.
+- **An edited view of the alert log, not a delivery path.** `xpost.sync`
+  runs after every message step and posts `alerts` rows it has not handled,
+  recording each in `x_posts` (schema 18): posted, failed (tried again next
+  run), rejected, or skipped (not for the feed). Telegram never waits on it
+  and it never raises into the run. A dry run composes the posts and records
+  nothing.
+- **What it carries** (decided 2026-12-08, when every alert would have been
+  ~11 posts a day, 3/4 of them single Form 4s): a congressional filing only
+  if it holds a row with a ticker whose type is in
+  `alerts.cluster_asset_types` (a T-bill roll or private fund is
+  housekeeping, as for clusters); one run's insider filings for one issuer
+  and direction as one post (`BURST_GAP`, 10 min, carried by the first);
+  at most `x.max_insider_filings_per_day` (4) single-insider posts in any
+  24 hours. Each run posts in `_priority` order — congressional cluster,
+  congressional filing, insider cluster, insider buy, insider sale, largest
+  first — so a Form 4 night never crowds out a member. An insider filing
+  whose own rows disagree on the price by more than 20×
+  (`stats.form4_prices_disagree`: LOOP's $203.00 beside $0.2030, a $3.2B
+  phantom the stored `implausible` flag missed) is not posted.
 - Posts are **written from the stored rows**, not the Telegram text, and
   follow the same rules: summed brackets, `≥floor` for the open-ended top
   bracket, no amount on a transcribed row, insider values "shares × reported
   price", an unpriced trade never $0, direction in words, links to the
-  dashboard with `utm_source=x`. A post must fit X's weighted 280 (links 23,
-  wide characters 2): the largest lines are kept and the rest counted.
+  dashboard with `utm_source=x`. Each says when the trades were made against
+  the filing date (`Traded Nov 3 · filed Dec 2 (29 days later)`); a date
+  that contradicts the filing date drops the line to "Filed Dec 2", never a
+  negative delay. A post must fit X's weighted 280 (links 23, wide characters
+  2): the largest lines are kept and the rest counted.
+- Insider names: EDGAR files people surname first and in capitals. A
+  person's name (an officer or director) is turned to first-last only in
+  the unambiguous shapes (`Zapico David A`, `Yetimoglu John`, with Jr./III);
+  `Sagati Aghili Naseem` cannot be told from `Fogarty Kevin Michael` and
+  stays as filed, and one list never mixes the orders. Companies and funds
+  stay as filed less EDGAR's `/DE/`-style tags; issuer case stays as filed
+  (AMETEK, NVIDIA style themselves).
+- No hashtags and no @-mentions: X's automation rules forbid unsolicited
+  automated mentions, and tagging a member on each trade reads as an
+  accusation. The card X shows is the linked page's share card; robots.txt
+  gives `Twitterbot` its own group (`CARD_FETCHERS` in `web/app/robots.ts`)
+  because the `*` group's `/members/*?` would hide the card of every
+  member-page link, all of which carry `?utm_source=x`.
 - A watched member's filing and an option trade are logged per trade; the
   first such alert of a filing posts the filing once (unless the filing had
   its own `filing` message) and the rest, replays included, are skipped. A
@@ -480,8 +565,45 @@ parser stays faithful to the PDF and the UI flags the row rather than
   counted (a member below the floor is named but not counted).
 - Bounded: alerts older than `x.max_age_hours` (24) are never posted, which
   also stops the first enabled run replaying history; at most
-  `x.max_per_run` (5) per run; a 401/403/429 stops the step for the run.
+  `x.max_per_run` (5) per run; a 401/402/429 stops the step for the run
+  (402 is "credits depleted": X bills API calls against prepaid credits, and
+  a post with a link costs $0.20, 13× a plain one). A post X refuses on its
+  content (400/403) is `rejected` and never sent again. **One cashtag per
+  post**: the API refuses a second (403), so only the first keeps its `$`.
   Off by default (`x.enabled`), like the digest.
+
+## Public Telegram channel (`telegram.public_channel`, `channel.py`)
+
+- The no-account way to get alerts: the same bot re-sends the alert log to
+  a public channel. Off unless `telegram.public_channel` names one
+  (`@username` or `-100…` id; a t.me link is a `ConfigError`), and it
+  refuses a channel equal to `TELEGRAM_CHAT_ID`.
+- **A mirror of the alert log, like the X step.** `channel.sync` runs right
+  after `xpost.sync`, after every message step, records each `alerts` row in
+  `channel_posts` (schema 19: posted / failed / rejected / skipped) and never
+  raises into the run. One attempt per send: the first failure (rate limit,
+  bot not an admin, wrong channel, outage) ends the step and the alert is
+  retried next run; a 400 about the message itself (bad HTML, too long) is
+  `rejected` and never resent. Bounded by `public_max_age_hours` (24, which
+  stops a first run replaying history) and `public_max_per_run` (10, paced
+  to Telegram's ~20 a minute per chat). A dry run records nothing.
+- **What it carries:** `filing`, `cluster`, `insider_filing` and
+  `insider_cluster` as sent (`alerts.message`), plus a link to the page
+  (`utm_source=telegram`). **Never the watchlist**: it is the operator's
+  private configuration. A `watchlist` (or `options`) alert posts its filing
+  once, as the routine message (`pipeline.routine_filing_message`, the same
+  function `notify_pending` uses), only when the filing had no `filing`
+  message of its own, and only when an unwatched filing of the same age
+  would have been announced (`channel.announced_routinely`: within
+  `ingest.max_filing_age_days` of `first_seen_at`), since only a watched
+  member bypasses that cutoff. Not carried: an unreadable filing's note
+  (`telegram.is_unparsed_message`; it quotes the pipeline's error), the
+  `late_filing` marker, the weekly digest.
+- The dashboard links to the channel (the /alerts header, the footer, the
+  Alerts popover) only when `NEXT_PUBLIC_TELEGRAM_CHANNEL_URL` is a
+  `https://t.me/<username>` link (`web/lib/telegram-channel.ts`), with the
+  `telegram_channel_click` event. Inlined at build: changing it is a
+  redeploy. It is a plain link, so no CSP or `/privacy` change.
 
 ## Insider alerts
 
@@ -608,11 +730,46 @@ parser stays faithful to the PDF and the UI flags the row rather than
   An unsubscribe link sets `emailAlerts: false` and keeps the follows; only
   "Delete account" removes the blob. Pre-account records read `emailAlerts`
   as true.
-- **Following needs an account.** Signed out, the watchlist reads as empty
-  and a Follow click is stored as a pending follow
+- **Following needs an account, but not an account step.** Signed out, the
+  watchlist reads as empty and a Follow click is stored as a pending follow
   (`fatcat_pending_follow_v1`, 1 h) while the reader signs in, then applied
-  by `account-store.ts`. Email-link preference editing (`manage` tokens) is
-  gone; the one-click unsubscribe link stays token-only, as the law needs.
+  by `account-store.ts`. The "Email me" box on member, stock and insider
+  pages (`app/notify-me.tsx`, hidden when signed in) asks for an address
+  only: `POST /api/auth/email` with `follow` sends a confirmation whose
+  `login` token carries the follow, signed (`lib/notify.ts`, 1 h). Opening
+  it signs in, adds the follow and sets `emailAlerts: true` (a previous
+  unsubscribe included: being emailed is what was asked for and confirmed);
+  `receivesDigest` then sends as for any account. **Double opt-in stays**:
+  no record before the link is opened, and a follow link confirms on a
+  `POST` from the page its `GET` serves (`lib/follow-confirm.ts`), so a mail
+  gateway scanning the link subscribes nobody; a plain sign-in link still
+  confirms on the GET. The email names the follow from the database
+  (`lib/follow-label.ts`), never from the request. **Every emailed link**,
+  sign-in or confirmation, first passes `lib/email-limits.ts`: 3 per
+  address and `EMAIL_LINK_DAILY_LIMIT` (100) in all per UTC day, as keyed
+  hashes in one blob that the dispatch cron prunes; a store it cannot read
+  refuses. Email-link preference editing (`manage` tokens) is gone; the
+  one-click unsubscribe link stays token-only, as the law needs, and still
+  only stops emails.
+- **The record says how it came to be.** `origin` (`google` / `email` /
+  `notify_me` with its follow, and when) is written once, by
+  `signInAccount` when it creates the record; `notifyMeLater` marks an
+  existing account's first box confirmation, once, and is never set on an
+  account the box created. No later write may change either, and
+  `parseStoredSubscription` must keep parsing them, since every write starts
+  from a parsed record. Records from before 2026-12-08 have neither and read
+  as unknown. `/admin` shows it per account, a "Via Email me" tile (and how
+  many of those `receivesDigest`) and a column in the weekly signups.
+- **Measuring the box** (Web Analytics custom events): `notify_me_submit
+  {kind, id, outcome}` in the browser; `notify_me_link_opened {kind,
+  valid}` and `notify_me_confirmed {kind, account: new|existing}` sent by
+  the server from the confirm POST (`lib/analytics-server.ts`), because the
+  confirm page lives for a moment only and scanners make only the GET.
+  Server events go out on the production deployment only, to the request's
+  own origin, with the user-agent and forwarded IP and never the cookie
+  header (the SDK forwards it unless given headers). The landing's
+  `sign_in_complete {via: "notify_me", kind}` is the browser's view of the
+  same moment; e2e checks the browser events reach the SDK queue.
 - **Read the session in two pages only: `/account` and `/admin`.** Pages are
   CDN-cached by URL, so any other page reading `fcw_session` would serve one
   reader's account to the next. Both are excluded from `PAGE_SOURCE` and keep
@@ -832,8 +989,9 @@ it.
 - A filing is "late" for the prefix and the `late_filing` alert only when
   **every** trade is past `alerts.late_filing_days` (`stats.filing_late_by_days`).
   N is the longest delay minus the deadline — the report was due that many days
-  after its earliest trade. A row with an unknown delay (contradictory dates)
-  disqualifies the filing rather than being skipped; 0 turns both off.
+  after its earliest trade. A row with an unknown delay (contradictory dates,
+  or any transcribed row) disqualifies the filing rather than being skipped;
+  0 turns both off.
 - The prefix is the first line of the existing filing message, never a second
   message, and survives every degradation step of `format_filing` and
   `format_filing_summary`. Watched filings are split per transaction and do not
@@ -846,7 +1004,10 @@ it.
   on a dry run, and is a marker rather than a message — see *Alert log*.
 - The dashboard's `/rankings?view=late` queries (`LATE` in `web/lib/queries.ts`) must
   reconcile with `getPoliticianTotals` — `web/lib/late.test.ts` asserts it on
-  the committed DB. The monthly series is by month of *filing*: by trade month
-  the recent months always look cleaner than they are.
+  the committed DB, and `transcribed-dates.test.ts` that measured +
+  transcribed + self-contradictory rows account for every trade. Shares are
+  late / `measured_trades`, never late / all trades. The monthly series is by
+  month of *filing*: by trade month the recent months always look cleaner
+  than they are.
 - `audit.check_late_filings` (INFO) lists the week's filings with late trades;
   it reuses `stats.disclosure_delay_days` so it cannot drift from the prefix.

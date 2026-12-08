@@ -6,7 +6,7 @@
  * of them carries its own copy of a rule.
  *
  * The rules restate CLAUDE.md's data rules ("amounts are ranges",
- * transcription quarantine, delay definition, Form 4 values, insider data
+ * transcription quarantine of amounts and dates, delay definition, Form 4 values, insider data
  * never joined into congressional aggregates). When one of those changes,
  * change it here and every surface follows. Pure: no database access, so
  * the test suite can import it directly.
@@ -117,28 +117,35 @@ export const QUOTING_RULES: QuotingRule[] = [
   },
   {
     id: "transcribed-excluded",
-    title: "Scanned paper filings stay out of totals",
+    title: "Scanned paper filings stay out of totals and delays",
     short:
-      "Rows transcribed from scanned paper filings (transcribed: true) are listed and counted as trades but never enter a dollar total (counted_in_totals: false).",
+      "Rows transcribed from scanned paper filings (transcribed: true) are listed and counted as trades but never enter a dollar total (counted_in_totals: false), and their trade dates are an unverified model reading: they have no disclosure delay, are never late, and bound no first or last trade date.",
     body:
       "Some House members file on paper; the Clerk publishes a scan. Those scans are transcribed: a model reads " +
-      "the handwriting (names, dates, assets) and a separate grid reader decides which amount and type box is " +
+      "the writing (names, dates, assets) and a separate grid reader decides which amount and type box is " +
       "ticked. Transcribed rows are shown and labelled, and they count toward trade counts and member/ticker " +
-      "lists, but they are excluded from every dollar total, ranking by volume and alert. In the API they carry " +
-      "`transcribed: true` and `counted_in_totals: false`; do not add their amounts into any total. Senate paper " +
-      "filings are not read at all.",
+      "lists, but they are excluded from every dollar total, ranking by volume and alert. Their dates are " +
+      "quarantined the same way: nothing checks the model's reading of a date, and it has misread them (a typed " +
+      "2026 read as 2016 across a whole filing), so a transcribed row has `disclosure_delay_days: null` and " +
+      "`late: null`, and enters no late count, late ranking, average delay, or first/last trade date. Never " +
+      "compute a delay from a transcribed row's `trade_date` yourself, and never call a member who files on " +
+      "paper late, or on time, from these rows: their timing is unmeasured. The scan itself is on the " +
+      "dashboard's /scans page. In the API transcribed rows carry `transcribed: true` and " +
+      "`counted_in_totals: false`; do not add their amounts into any total. Senate paper filings are not read at all.",
   },
   {
     id: "disclosure-delay",
     title: "Disclosure delay is trade date to filing date",
     short:
-      "disclosure_delay_days = trade date → date the report was filed (not the form's Notification Date); the STOCK Act deadline is 45 days; null when the filed dates contradict.",
+      "disclosure_delay_days = trade date → date the report was filed (not the form's Notification Date); the STOCK Act deadline is 45 days; null when the filed dates contradict or the row was transcribed from a scan.",
     body:
       "Delay is measured from the trade date to the date the report reached the House Clerk or Senate eFD. It " +
       "is not the form's \"Notification Date\": someone trading their own account is notified the same day, so " +
       "that column reads 0 however long the filing took. The STOCK Act allows 45 days; a trade disclosed later " +
       "is late. Late filing is a reporting fact, not an allegation of wrongdoing. Where the filing's own dates " +
-      "contradict each other the delay is null rather than negative.",
+      "contradict each other the delay is null rather than negative. A row transcribed from a scanned paper " +
+      "filing has no delay at all: its trade date is a model's reading, not a filed text (see the transcription " +
+      "rule), so late counts and shares are over rows with a measured delay and say how many were left out.",
   },
   {
     id: "dates-as-filed",
@@ -146,7 +153,9 @@ export const QUOTING_RULES: QuotingRule[] = [
     short: "Dates are as filed; a few are mistyped (e.g. future trade dates) and are flagged, never corrected.",
     body:
       "A few filings carry mistyped dates, such as a trade date in the future or after the filing date. The " +
-      "data stays faithful to the filing; such rows are flagged (`dates_inconsistent`) rather than corrected.",
+      "data stays faithful to the filing; such rows are flagged (`dates_inconsistent`) rather than corrected. " +
+      "A transcribed row's date is not \"as filed\" but as a model read it: it is never flagged as the filer's " +
+      "mistake, and never corrected either (an unreadable year stays unknown).",
   },
   {
     id: "insider-values",
@@ -225,7 +234,8 @@ export const UPDATE_CADENCE = [
 export const KNOWN_GAPS = [
   "Congressional coverage is filings filed in 2026. Trade dates can be older, because some members file late catch-up reports.",
   "Filings the pipeline could not read are not in the data; they are listed on the Pipeline page.",
-  "Senate paper filings are not transcribed. House scans are transcribed but kept out of every total.",
+  "Senate paper filings are not transcribed. House scans are transcribed but kept out of every total and every delay or late figure: members who file only on paper have no measured disclosure timing.",
+  "Views windowed by trade date (the last 30 or 90 days, trades per month) still place a transcribed row on the date the model read; a misread year can move it out of its window. Those views count trades and sum no amount from them.",
   "Only open-market Form 4 purchases and sales from filings reaching $50,000 in one direction are kept; amendments (4/A), Forms 3 and 5 and derivative transactions are not ingested yet.",
   "Option contracts (call/put, strike, expiry) are read only where the filing's text names them; a strike is never guessed.",
   "Industry groups come from the issuer's SEC SIC code; ETFs, funds and unlisted assets have none and stay unclassified.",
@@ -308,16 +318,20 @@ export const DATA_DICTIONARY: FieldGroup[] = [
     summary: "One congressional transaction as filed.",
     fields: [
       { name: "id", type: "integer", description: "Row id in this database; stable between runs but not an official identifier." },
-      { name: "trade_date", type: "string|null", description: "Transaction date as filed (YYYY-MM-DD)." },
+      {
+        name: "trade_date",
+        type: "string|null",
+        description: "Transaction date as filed (YYYY-MM-DD); on a transcribed row, as a model read it from the scan: unverified, and no delay is computed from it.",
+      },
       { name: "filing_date", type: "string|null", description: "Date the report was filed with the House Clerk or Senate eFD." },
       { name: "notification_date", type: "string|null", description: "The form's Notification Date (House only): when the member learned of the trade." },
       {
         name: "disclosure_delay_days",
         type: "integer|null",
-        description: "Days from trade_date to filing_date; null when the filed dates contradict. Over 45 is late under the STOCK Act.",
+        description: "Days from trade_date to filing_date; null when the filed dates contradict or the row is transcribed. Over 45 is late under the STOCK Act.",
       },
-      { name: "late", type: "boolean|null", description: "disclosure_delay_days > 45; null when the delay is unknown." },
-      { name: "dates_inconsistent", type: "boolean", description: "The filing's own dates contradict each other; shown as filed, not corrected." },
+      { name: "late", type: "boolean|null", description: "disclosure_delay_days > 45; null when the delay is unknown (contradictory dates, or a transcribed row)." },
+      { name: "dates_inconsistent", type: "boolean", description: "The filing's own dates contradict each other; shown as filed, not corrected. Always false on a transcribed row, whose dates are a model's reading." },
       { name: "action", type: "string", description: "`purchase`, `sale`, `sale_partial` or `exchange`." },
       { name: "ticker", type: "string|null", description: "Ticker as filed (or read from the asset name); null for assets without one." },
       { name: "asset_name", type: "string", description: "Asset description as filed." },
@@ -327,7 +341,7 @@ export const DATA_DICTIONARY: FieldGroup[] = [
       {
         name: "transcribed",
         type: "boolean",
-        description: "True when the row was transcribed from a scanned paper filing. Such rows never enter a dollar total.",
+        description: "True when the row was transcribed from a scanned paper filing. Such rows never enter a dollar total, and their dates enter no delay, late count or first/last trade date.",
       },
       { name: "counted_in_totals", type: "boolean", description: "Whether this row's amount enters dollar totals (false for transcribed rows)." },
       { name: "member", type: "object", description: "Who filed: name, bioguide_id (null if the roster did not match), party, state, district, chamber, url, api_url." },
@@ -499,8 +513,8 @@ export function coverageLines(c: Coverage): string[] {
     `- Data as of (last pipeline write): ${c.data_as_of ?? "unknown"}`,
     `- Congressional filings read: ${n(c.congress.filings)} (House ${n(c.congress.filings_house)}, Senate ${n(c.congress.filings_senate)}), filed ${span(c.congress.first_filing_date, c.congress.last_filing_date)}`,
     `- Congressional trades: ${n(c.congress.trades)} by ${n(c.congress.members)} members across ${n(c.congress.tickers)} tickers`,
-    `- Trade dates: ${span(c.congress.first_trade_date, c.congress.last_trade_date)} (as filed; late catch-up reports reach back years, and a few mistyped dates lie in the future)`,
-    `- Rows transcribed from scanned filings (counted as trades, excluded from every total): ${n(c.congress.transcribed_trades)}`,
+    `- Trade dates: ${span(c.congress.first_trade_date, c.congress.last_trade_date)} (as filed in text; late catch-up reports reach back years, and a few mistyped dates lie in the future. Transcribed rows' dates are a model's reading and bound no span)`,
+    `- Rows transcribed from scanned filings (counted as trades, excluded from every total and every delay): ${n(c.congress.transcribed_trades)}`,
     `- Filings that could not be read (not in the data): ${n(c.congress.unreadable_filings)}`,
   ];
   if (c.insiders) {
@@ -553,6 +567,7 @@ export function llmsTxt(origin: string): string {
   out.push("## Optional", "");
   out.push(
     `- [Dashboard](${abs(origin, "/")}): the human-facing feed`,
+    `- [Weekly recap](${abs(origin, "/weekly")}): one permanent page per ISO week (\`/weekly/2026-W49\`), counted by filing date, each opening with a quotable summary in counts and disclosed ranges`,
     `- [Pipeline status](${abs(origin, "/pipeline")}): coverage, unreadable filings and recent runs`,
     `- [API catalog](${abs(origin, "/.well-known/api-catalog")}): RFC 9727 linkset pointing at the API description`,
     ""

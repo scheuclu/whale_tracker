@@ -18,6 +18,7 @@ import { ShareControl } from "../../share-control";
 import { DirectionSplit, GlanceTile } from "../../politicians/member-hero";
 import { IntervalBar, Points, intervalText, luckText } from "../../track-ui";
 import { FollowButton } from "../../watchlist-client";
+import { NotifyMe } from "../../notify-me";
 import { Disclosure } from "../../disclosure";
 
 export const dynamic = "force-dynamic";
@@ -130,6 +131,8 @@ export default async function InsiderPage(props: Props) {
           <DirectionSplit buys={person.buys} sells={person.sells} noun="trade" />
         </GlanceTile>
       </PageHeader>
+
+      <NotifyMe kind="insider" id={cik} label={person.name} />
 
       <TrackSection track={track} />
 

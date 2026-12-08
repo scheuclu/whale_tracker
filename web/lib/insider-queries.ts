@@ -67,9 +67,13 @@ export type InsiderTotals = {
   implausible: number;
 };
 
-/** Whole-dataset headline figures — never a page slice. */
-export async function getInsiderTotals(): Promise<InsiderTotals> {
+/**
+ * Whole-dataset headline figures — never a page slice. `filed` narrows them
+ * to filings dated inside an inclusive range (the weekly recap's week).
+ */
+export async function getInsiderTotals(filed?: { from: string; to: string }): Promise<InsiderTotals> {
   const db = await getDb();
+  const params = filed ? [filed.from, filed.to] : [];
   return db
     .prepare(
       `SELECT COUNT(DISTINCT f.id) AS filings,
@@ -84,9 +88,9 @@ export async function getInsiderTotals(): Promise<InsiderTotals> {
               COALESCE(SUM(t.amount_exact_cents IS NULL), 0) AS unpriced,
               COALESCE(SUM(t.implausible = 1), 0) AS implausible
        ${FROM}
-       WHERE f.status IN ${COUNTED}`
+       WHERE f.status IN ${COUNTED}${filed ? " AND f.filing_date >= ? AND f.filing_date <= ?" : ""}`
     )
-    .get() as InsiderTotals;
+    .get(...params) as InsiderTotals;
 }
 
 export type IssuerRow = {
@@ -114,7 +118,7 @@ export type IssuerRow = {
   max_value?: number;
 };
 
-const ISSUER_SELECT = `SELECT f.issuer_cik,
+export const ISSUER_SELECT = `SELECT f.issuer_cik,
        MIN(f.ticker) AS ticker,
        MIN(f.issuer_name) AS issuer_name,
        COUNT(DISTINCT o.insider_cik) AS insiders,

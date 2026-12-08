@@ -56,8 +56,8 @@ function CoverageList({ c }: { c: Coverage }) {
       `${n(c.congress.filings)} (House ${n(c.congress.filings_house)}, Senate ${n(c.congress.filings_senate)}), filed ${span(c.congress.first_filing_date, c.congress.last_filing_date)}`,
     ],
     ["Congressional trades", `${n(c.congress.trades)} by ${n(c.congress.members)} members across ${n(c.congress.tickers)} tickers`],
-    ["Trade dates, as filed", span(c.congress.first_trade_date, c.congress.last_trade_date)],
-    ["Transcribed from scans (in no total)", n(c.congress.transcribed_trades)],
+    ["Trade dates, as filed in text", span(c.congress.first_trade_date, c.congress.last_trade_date)],
+    ["Transcribed from scans (in no total or delay)", n(c.congress.transcribed_trades)],
     ["Filings that could not be read", n(c.congress.unreadable_filings)],
   ];
   if (c.insiders) {
