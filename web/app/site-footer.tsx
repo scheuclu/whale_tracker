@@ -30,6 +30,7 @@ const SECTIONS = [
   { href: "/insiders", label: "Insiders" },
   { href: "/tickers", label: "Stocks" },
   { href: "/rankings", label: "Rankings" },
+  { href: "/weekly", label: "Weekly recap" },
   { href: "/search", label: "Search" },
   { href: "/chat", label: "Ask FatCat" },
 ];

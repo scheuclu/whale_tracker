@@ -212,16 +212,16 @@ export const TRANSCRIBED = `COALESCE(f.parse_method, '') = 'vision'`;
 
 /** The row's disclosed floor, ceiling and exact figure — NULL when the row
  *  is transcribed and may not enter a total. */
-const VOL_MIN = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.amount_min_cents END`;
+export const VOL_MIN = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.amount_min_cents END`;
 const VOL_MAX = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.amount_max_cents END`;
 const VOL_EXACT = `CASE WHEN ${TRANSCRIBED} THEN NULL ELSE t.amount_exact_cents END`;
 
 /** A counted row in the open-ended top bracket: it makes the total's upper
  *  bound unknowable. A transcribed row never does — it is not in the total. */
-const OPEN_ENDED = `(NOT ${TRANSCRIBED} AND t.amount_max_cents IS NULL AND t.amount_exact_cents IS NULL)`;
+export const OPEN_ENDED = `(NOT ${TRANSCRIBED} AND t.amount_max_cents IS NULL AND t.amount_exact_cents IS NULL)`;
 
 /** SUM of the disclosed ceilings, or NULL once any row is open-ended. */
-const VOLUME_MAX = `CASE WHEN SUM(${OPEN_ENDED}) > 0 THEN NULL
+export const VOLUME_MAX = `CASE WHEN SUM(${OPEN_ENDED}) > 0 THEN NULL
        ELSE SUM(COALESCE(${VOL_MAX}, ${VOL_EXACT}, 0)) END`;
 
 /**
@@ -353,6 +353,14 @@ function transactionWhere(opts: TransactionFilters): { sql: string; params: unkn
     where.push("t.tx_date <= ?");
     params.push(opts.to);
   }
+  if (opts.filedFrom) {
+    where.push("f.filing_date >= ?");
+    params.push(opts.filedFrom);
+  }
+  if (opts.filedTo) {
+    where.push("f.filing_date <= ?");
+    params.push(opts.filedTo);
+  }
   if (opts.transcribed === "only") where.push(TRANSCRIBED);
   if (opts.transcribed === "exclude") where.push(`NOT ${TRANSCRIBED}`);
   if (opts.watch && (opts.watch.members.length > 0 || opts.watch.tickers.length > 0)) {
@@ -370,12 +378,22 @@ function transactionWhere(opts: TransactionFilters): { sql: string; params: unkn
   return { sql: where.join(" AND "), params };
 }
 
+const TRANSACTION_ORDER = {
+  trade: "t.tx_date DESC, t.id DESC",
+  filed: "f.filing_date DESC, t.id DESC",
+  amount: `COALESCE(t.amount_exact_cents, t.amount_min_cents) DESC,
+           (t.amount_max_cents IS NULL AND t.amount_exact_cents IS NULL) DESC,
+           t.amount_max_cents DESC, f.filing_date DESC, t.id DESC`,
+} as const;
+
 export async function getTransactions(
   opts: TransactionFilters & {
     /** Only rows whose text named an option contract (the ticker page's Options section). */
     options?: boolean;
-    /** "filed": newest disclosure first (the landing page). Default: newest trade date first. */
-    order?: "trade" | "filed";
+    /** "filed": newest disclosure first (the landing page). "amount": the
+     *  largest disclosed bracket first, by its floor, an open-ended one first
+     *  among equal floors (the weekly recap). Default: newest trade date first. */
+    order?: "trade" | "filed" | "amount";
     limit?: number;
     offset?: number;
   } = {}
@@ -413,7 +431,7 @@ export async function getTransactions(
        LEFT JOIN politicians p ON p.id = t.politician_id
        ${sectors ? SECTOR_JOIN : ""}
        WHERE ${where.join(" AND ")}
-       ORDER BY ${opts.order === "filed" ? "f.filing_date DESC, t.id DESC" : "t.tx_date DESC, t.id DESC"}
+       ORDER BY ${TRANSACTION_ORDER[opts.order ?? "trade"]}
        LIMIT ? OFFSET ?`
     )
     .all(...params) as TransactionRow[];

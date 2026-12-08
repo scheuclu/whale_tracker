@@ -3,6 +3,10 @@ import { getFilingSpan, getSitemapMembers, getSitemapTickers } from "@/lib/entit
 import { memberHref, tickerHref } from "@/lib/format";
 import { absoluteUrl } from "@/lib/site";
 import { PRIVACY_UPDATED, TERMS_UPDATED } from "@/lib/legal";
+import { todayIso } from "@/lib/feed";
+import { weekState } from "@/lib/iso-week";
+import { getWeeklyArchive } from "@/lib/weekly-queries";
+import { weekPath } from "@/lib/weekly";
 
 /**
  * Every indexable page: home, the section pages, every member and every
@@ -21,12 +25,15 @@ export const revalidate = 3600;
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   let members: Awaited<ReturnType<typeof getSitemapMembers>> = [];
   let tickers: Awaited<ReturnType<typeof getSitemapTickers>> = [];
+  let weeks: Awaited<ReturnType<typeof getWeeklyArchive>> = [];
   let last: string | null = null;
+  const today = todayIso();
   try {
-    const [m, t, span] = await Promise.all([getSitemapMembers(), getSitemapTickers(), getFilingSpan()]);
+    const [m, t, span, w] = await Promise.all([getSitemapMembers(), getSitemapTickers(), getFilingSpan(), getWeeklyArchive(today)]);
     members = m;
     tickers = t;
     last = span.last;
+    weeks = w;
   } catch {
     /* no database at build time: the static sections still list */
   }
@@ -50,6 +57,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     section("/rankings?view=trends", 0.6),
     section("/methodology", 0.6),
     section("/alerts", 0.5),
+    section("/weekly", 0.7),
     section("/pipeline", 0.4),
     section("/scans", 0.3),
     // Dated by their own last change, not the data (lib/legal.ts).
@@ -61,6 +69,16 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       changeFrequency: "weekly" as const,
       priority: 0.8,
     })),
+    // Weekly recaps with a filing in them, dated by their newest filing; a
+    // settled week is not expected to change (lib/iso-week.ts, SETTLE_DAYS).
+    ...weeks
+      .filter((w) => w.trades > 0)
+      .map((w) => ({
+        url: absoluteUrl(weekPath(w.key)),
+        lastModified: w.last_filed ?? undefined,
+        changeFrequency: (weekState(w.week, today) === "settled" ? "yearly" : "daily") as "yearly" | "daily",
+        priority: 0.6,
+      })),
     ...tickers.map((t) => ({
       url: absoluteUrl(tickerHref(t.ticker)),
       lastModified: t.last_filed ?? undefined,

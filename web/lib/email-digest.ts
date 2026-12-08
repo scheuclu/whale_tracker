@@ -6,6 +6,7 @@ import {
   type AlertRow,
 } from "./alert-queries";
 import { ACTION_LABEL, insiderIssuerHref, memberHref, price, range, shares, tickerHref, usd } from "./format";
+import { filedAfter, isClusterAlert, isListedInsiderTrade } from "./disclosure-window";
 import { getInsiderTrades, type InsiderTradeRow } from "./insider-queries";
 import { getTransactions, type TransactionRow } from "./queries";
 import { absoluteUrl, SITE_NAME } from "./site";
@@ -49,7 +50,8 @@ export async function matchSubscriberDigest(
 ): Promise<DigestMatches> {
   const insiderCiks = sub.insiders ?? [];
   const hasWatch = sub.members.length > 0 || sub.tickers.length > 0;
-  const newer = (filed: string | null) => filed != null && filed.slice(0, 10) > sinceDate;
+  // What counts as "since" is lib/disclosure-window.ts, shared with /weekly.
+  const newer = (filed: string | null) => filedAfter(filed, sinceDate);
 
   // Newest filings first, per followed item: the digest is about what was
   // disclosed since the last one, and a late filing carries an old trade date.
@@ -74,13 +76,9 @@ export async function matchSubscriberDigest(
   const seen = new Set<number>();
   const insiderTrades = insiderLists
     .flat()
-    .filter((r) => newer(r.filing_date) && r.implausible !== 1 && !seen.has(r.id) && (seen.add(r.id), true))
+    .filter((r) => newer(r.filing_date) && isListedInsiderTrade(r) && !seen.has(r.id) && (seen.add(r.id), true))
     .sort((a, b) => b.filing_date.localeCompare(a.filing_date) || b.id - a.id);
-  const clusterAlerts = rawAlerts.filter(
-    (a) =>
-      (a.kind === "cluster" || a.kind === "insider_cluster") &&
-      a.fired_at.slice(0, 10) > sinceDate
-  );
+  const clusterAlerts = rawAlerts.filter((a) => isClusterAlert(a) && filedAfter(a.fired_at, sinceDate));
 
   return {
     sinceDate,
