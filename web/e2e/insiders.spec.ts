@@ -17,9 +17,13 @@ test("the old insider filter and a stale name both reach the insider's page", as
   const res = await page.request.get("/insiders?cik=0001106578", { maxRedirects: 0 });
   expect(res.status()).toBe(308);
   expect(res.headers()["location"]).toMatch(/\/insiders\/rothblatt-martine-a-0001106578$/);
-  // Names link to the profile from the insider list.
+  // Names link to a profile from the insider list. Whoever is on the list:
+  // it is the newest filings, so no one insider stays on it.
   await visit(page, "/insiders");
-  await expect(page.locator(`a[href^="/insiders/"][href$="-0001106578"]`).first()).toBeVisible();
+  const links = page.locator(`a[href^="/insiders/"]`);
+  await expect(links.first()).toBeVisible();
+  const hrefs = await links.evaluateAll((as) => as.map((a) => a.getAttribute("href") ?? ""));
+  expect(hrefs.filter((h) => /^\/insiders\/[a-z0-9-]+-\d{10}$/.test(h)).length).toBeGreaterThan(0);
 });
 
 test("rankings has an insider track record of its own", async ({ page }) => {
