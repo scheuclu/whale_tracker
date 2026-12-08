@@ -7,6 +7,7 @@ import {
 } from "./alert-queries";
 import { ACTION_LABEL, insiderIssuerHref, memberHref, price, range, shares, tickerHref, usd } from "./format";
 import { filedAfter, isClusterAlert, isListedInsiderTrade } from "./disclosure-window";
+import { getDb } from "./db";
 import { getInsiderTrades, type InsiderTradeRow } from "./insider-queries";
 import { FOLLOW_LINK_TTL_SECONDS, followWhen, type FollowTarget } from "./notify";
 import { getTransactions, type TransactionRow } from "./queries";
@@ -38,26 +39,95 @@ export function hasDigestMatches(m: DigestMatches): boolean {
   return m.congressTrades.length > 0 || m.insiderTrades.length > 0 || m.clusterAlerts.length > 0;
 }
 
+/** How far back a filing's own date may lie and still be news to the digest's ingest clock. */
+export const DIGEST_FILING_AGE_DAYS = 14;
+
+/**
+ * The newest pipeline stamp in the database the dispatcher reads: what a
+ * digest matched now has covered, stored as the record's `lastSentThrough`.
+ * Taken from the data rather than the clock because the dashboard reads the
+ * committed database, which a pipeline run reaches up to twenty minutes
+ * after it stamped what it found; a clock reading would skip those rows.
+ */
+export async function digestWatermark(): Promise<string | null> {
+  const db = await getDb();
+  const row = db
+    .prepare(
+      `SELECT MAX(x) AS x FROM (
+         SELECT MAX(first_seen_at) AS x FROM filings
+         UNION ALL SELECT MAX(first_seen_at) FROM insider_filings
+         UNION ALL SELECT MAX(fired_at) FROM alerts)`
+    )
+    .get() as { x: string | null } | undefined;
+  return row?.x ?? null;
+}
+
+/** An ISO stamp at second precision, the way the pipeline writes `first_seen_at` / `fired_at`. */
+function isoSeconds(iso: string): string {
+  return `${new Date(iso).toISOString().slice(0, 19)}Z`;
+}
+
+/**
+ * What became known after the last digest was sent (`sinceAt`), by the
+ * pipeline's own clock: congressional filings it first saw since then
+ * (`first_seen_at`) that were announced rather than backfilled, and Form 4
+ * filings it first saw since then whose own date is recent (a history
+ * backfill re-reads old Form 4s and must not mail them as news).
+ */
+async function seenSince(sinceAt: string): Promise<{ congress: Set<string>; insider: Set<string> }> {
+  const db = await getDb();
+  const at = isoSeconds(sinceAt);
+  const oldest = new Date(Date.parse(sinceAt) - DIGEST_FILING_AGE_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const congress = db
+    .prepare(`SELECT doc_id FROM filings WHERE first_seen_at > ? AND status IN ('parsed', 'notified')`)
+    .all(at) as { doc_id: string }[];
+  const insider = db
+    .prepare(`SELECT accession FROM insider_filings WHERE first_seen_at > ? AND filing_date >= ?`)
+    .all(at, oldest) as { accession: string }[];
+  return { congress: new Set(congress.map((r) => r.doc_id)), insider: new Set(insider.map((r) => r.accession)) };
+}
+
 /**
  * Finds new congressional filings, Form 4 insider filings, and cluster alerts
- * disclosed strictly after `sinceDate` (YYYY-MM-DD) for a subscriber.
+ * for a subscriber since their last digest.
+ *
+ * With `sinceAt` (the moment the last digest went out, `lastSentAt`), "new"
+ * is by the pipeline's clock: what it first saw, or sent as an alert, after
+ * that moment. Filings reach the index one to three days after the date on
+ * them (and the digest goes out at 13:00 UTC), so comparing the filing's own
+ * date with the last digest's day missed every filing indexed after that
+ * day's digest yet dated on or before it: for a daily reader, most of them.
+ * Without `sinceAt` (a record that has never been sent one since this was
+ * kept), the filing's own date must be after `sinceDate`, as before.
  *
  * Congressional trades and Form 4 insider trades are kept in separate lists
  * and never summed together (CLAUDE.md).
  */
 export async function matchSubscriberDigest(
-  sub: Pick<StoredSubscription, "members" | "tickers" | "clusters"> & { insiders?: string[] },
-  sinceDate: string
+  sub: Pick<StoredSubscription, "members" | "tickers" | "clusters"> & { insiders?: string[]; congressFeed?: boolean },
+  sinceDate: string,
+  sinceAt: string | null = null
 ): Promise<DigestMatches> {
   const insiderCiks = sub.insiders ?? [];
   const hasWatch = sub.members.length > 0 || sub.tickers.length > 0;
-  // What counts as "since" is lib/disclosure-window.ts, shared with /weekly.
+  const seen = sinceAt && !Number.isNaN(Date.parse(sinceAt)) ? await seenSince(sinceAt).catch(() => null) : null;
+  // Without the ingest clock, what counts as "since" is lib/disclosure-window.ts, shared with /weekly.
   const newer = (filed: string | null) => filedAfter(filed, sinceDate);
+  const newCongress = (r: TransactionRow) => (seen ? seen.congress.has(r.doc_id) : newer(r.filing_date));
+  const newInsider = (r: InsiderTradeRow) => (seen ? seen.insider.has(r.accession) : newer(r.filing_date));
+  const newAlert = (a: AlertRow) =>
+    seen && sinceAt ? Date.parse(a.fired_at) > Date.parse(sinceAt) : filedAfter(a.fired_at, sinceDate);
 
   // Newest filings first, per followed item: the digest is about what was
   // disclosed since the last one, and a late filing carries an old trade date.
+  // The Congress feed (the front page's box) is every congressional filing,
+  // so it reads the newest rows unfiltered; one catch-up filing can carry
+  // hundreds of rows, hence the larger read (the email lists the first 20
+  // and counts the rest).
   const [rawCongress, insiderLists, rawAlerts] = await Promise.all([
-    hasWatch
+    sub.congressFeed
+      ? getTransactions({ order: "filed", limit: 1000 }).catch(() => [] as TransactionRow[])
+      : hasWatch
       ? getTransactions({
           watch: { members: sub.members, tickers: sub.tickers },
           order: "filed",
@@ -73,13 +143,13 @@ export async function matchSubscriberDigest(
       : Promise.resolve([] as AlertRow[]),
   ]);
 
-  const congressTrades = rawCongress.filter((r) => newer(r.filing_date));
-  const seen = new Set<number>();
+  const congressTrades = rawCongress.filter(newCongress);
+  const ids = new Set<number>();
   const insiderTrades = insiderLists
     .flat()
-    .filter((r) => newer(r.filing_date) && isListedInsiderTrade(r) && !seen.has(r.id) && (seen.add(r.id), true))
+    .filter((r) => newInsider(r) && isListedInsiderTrade(r) && !ids.has(r.id) && (ids.add(r.id), true))
     .sort((a, b) => b.filing_date.localeCompare(a.filing_date) || b.id - a.id);
-  const clusterAlerts = rawAlerts.filter((a) => isClusterAlert(a) && filedAfter(a.fired_at, sinceDate));
+  const clusterAlerts = rawAlerts.filter((a) => isClusterAlert(a) && newAlert(a));
 
   return {
     sinceDate,
@@ -163,7 +233,8 @@ export function renderFollowConfirmEmail(
   label: string
 ): { subject: string; html: string; text: string } {
   const when = followWhen(follow.kind, label);
-  const subject = `Confirm: email me ${when}`;
+  // The feed's "when" is a whole sentence; the subject line keeps it short.
+  const subject = follow.kind === "feed" ? "Confirm: email me when Congress trades stocks" : `Confirm: email me ${when}`;
   const minutes = Math.round(FOLLOW_LINK_TTL_SECONDS / 60);
   const what = `You asked ${SITE_NAME} to email you ${when}. Confirm to start: this follows ${label} and signs you in, no password needed.`;
   const terms = "At most one email a day, only on days with new filings, and every one has a one-click unsubscribe.";

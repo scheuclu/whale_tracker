@@ -51,6 +51,23 @@ export async function SignalsAndConvergence() {
   );
 }
 
+/**
+ * The overlap card alone, for the landing page, whose latest alerts now sit
+ * under the hero (`app/home-alerts.tsx`).
+ */
+export async function BothSidesSection() {
+  const [rows, shared] = await Promise.all([
+    getBothSides(BOTH_SIDES_DAYS, 6).catch(() => [] as BothSidesRow[]),
+    getSharedTickers(BOTH_SIDES_DAYS).catch(() => ({ tickers: 0, same_direction: 0 }) as SharedTickers),
+  ]);
+  if (!rows.length) return null;
+  return (
+    <section id="both-sides-section" className="apple-snap-section">
+      <BothSidesCard rows={rows} shared={shared} />
+    </section>
+  );
+}
+
 function SignalVolume({ a }: { a: AlertRow }) {
   const insider = isInsiderKind(a.kind);
   if (a.volume_min_cents != null) {

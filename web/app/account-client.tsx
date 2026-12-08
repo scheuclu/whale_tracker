@@ -330,7 +330,7 @@ function SignedInPanel({ account }: { account: Account }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const save = async (key: "emailAlerts" | "clusters" | "weeklyDigest", on: boolean) => {
+  const save = async (key: "emailAlerts" | "clusters" | "weeklyDigest" | "congressFeed", on: boolean) => {
     setSaving(true);
     setNotice(null);
     const ok = await saveAccountSettings({ [key]: on });
@@ -393,6 +393,19 @@ function SignedInPanel({ account }: { account: Account }) {
           <span>
             <strong className="font-semibold">Daily email digest</strong> — at most one email a day when a member or
             ticker you follow files new trades
+          </span>
+        </label>
+        <label className={cn("flex cursor-pointer items-start gap-2.5", !account.emailAlerts && "opacity-50")}>
+          <input
+            type="checkbox"
+            checked={Boolean(account.congressFeed)}
+            disabled={saving || !account.emailAlerts}
+            onChange={(e) => save("congressFeed", e.target.checked)}
+            className="mt-1 size-4 accent-foreground"
+          />
+          <span>
+            <strong className="font-semibold">Every congressional filing</strong> — every new stock trade a member of
+            Congress discloses, whoever files it
           </span>
         </label>
         <label className={cn("flex cursor-pointer items-start gap-2.5", !account.emailAlerts && "opacity-50")}>

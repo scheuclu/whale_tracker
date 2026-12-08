@@ -388,3 +388,85 @@ describe("requesting a link", () => {
     assert.equal((await requestEmailLink({ email: "not-an-address", follow: PELOSI, origin }, d)).status, 400);
   });
 });
+
+describe("the front page's box: the Congress feed", () => {
+  const FEED: FollowTarget = { kind: "feed", id: "congress" };
+  const origin = "https://www.fatcatwatch.com";
+
+  it("is one fixed request, carried by the token like a follow", () => {
+    assert.deepEqual(parseFollowTarget({ kind: "feed", id: "congress" }), FEED);
+    assert.equal(parseFollowTarget({ kind: "feed", id: "senate" }), null);
+    assert.equal(parseFollowTarget({ kind: "feed", id: "CONGRESS" }), null);
+    assert.equal(encodeFollow(FEED), "feed:congress");
+    assert.deepEqual(decodeFollow("feed:congress"), FEED);
+    assert.deepEqual(followLists(FEED), { members: [], tickers: [], insiders: [] });
+    const token = signLoginToken("reader@example.com", SECRET, NOW, FEED);
+    assert.deepEqual(readLogin(token, SECRET, NOW), { email: "reader@example.com", follow: FEED });
+  });
+
+  it("confirming turns on every congressional filing and the cluster alerts, and adds no follow", async () => {
+    const backend = createMemorySubscriptionBackend();
+    await signInAccount(backend, SECRET, "reader@example.com", { members: ["P000197"] });
+    await stopEmails(backend, SECRET, "reader@example.com");
+    const sub = await signInAccount(backend, SECRET, "reader@example.com", followLists(FEED), new Date(), {
+      method: "email",
+      notifyMe: FEED,
+    });
+    assert.equal(sub.congressFeed, true);
+    assert.equal(sub.clusters, true);
+    assert.equal(sub.emailAlerts, true);
+    assert.deepEqual(sub.members, ["P000197"]);
+    assert.equal(sub.notifyMeLater?.follow, "feed:congress");
+    assert.ok(receivesDigest(sub));
+    // A later plain sign-in keeps it; the stored record says so.
+    const again = await signInAccount(backend, SECRET, "reader@example.com");
+    assert.equal(again.congressFeed, true);
+    assert.equal(parseStoredSubscription(JSON.stringify(again))?.congressFeed, true);
+  });
+
+  it("a new address becomes an account the box made, getting the digest for the feed alone", async () => {
+    const backend = createMemorySubscriptionBackend();
+    const sub = await signInAccount(backend, SECRET, "new@example.com", followLists(FEED), new Date(), {
+      method: "email",
+      notifyMe: FEED,
+    });
+    assert.equal(sub.origin?.via, "notify_me");
+    assert.equal(sub.origin?.follow, "feed:congress");
+    assert.ok(receivesDigest(sub));
+  });
+
+  it("the email and the confirm page say what will be sent, and how often", async () => {
+    const sent: { subject: string; text: string }[] = [];
+    const d: EmailLinkDeps = {
+      secret: SECRET,
+      backend: createMemorySubscriptionBackend(),
+      send: async (mail) => {
+        sent.push(mail);
+        return { ok: true };
+      },
+      label: async (t) => (t.kind === "feed" ? "Congress's stock trades" : null),
+      now: new Date("2026-12-08T10:00:00Z"),
+      env: {},
+    };
+    const res = await requestEmailLink({ email: "reader@example.com", next: "/", follow: FEED, origin }, d);
+    assert.equal(res.status, 200);
+    assert.equal(sent[0].subject, "Confirm: email me when Congress trades stocks");
+    assert.match(sent[0].text, /every new stock trade a member of Congress discloses/);
+    assert.match(sent[0].text, /At most one email a day/);
+    const html = followConfirmPage({ token: "abc.def", next: "/", follow: FEED, label: "Congress's stock trades" });
+    assert.match(html, /every new stock trade a member of Congress discloses/);
+    assert.match(html, /at most once a day/);
+  });
+
+  it("the digest remembers what its data covered, through sign-ins", async () => {
+    const backend = createMemorySubscriptionBackend();
+    await signInAccount(backend, SECRET, "reader@example.com", followLists(FEED), new Date(), { notifyMe: FEED });
+    await markDigestSent(backend, SECRET, "reader@example.com", "2026-12-08", new Date(), "2026-12-08T12:47:40Z");
+    assert.equal((await getSubscription(backend, SECRET, "reader@example.com"))?.lastSentThrough, "2026-12-08T12:47:40Z");
+    await signInAccount(backend, SECRET, "reader@example.com");
+    assert.equal((await getSubscription(backend, SECRET, "reader@example.com"))?.lastSentThrough, "2026-12-08T12:47:40Z");
+    // Garbage is dropped rather than trusted.
+    await markDigestSent(backend, SECRET, "reader@example.com", "2026-12-09", new Date(), "yesterday");
+    assert.equal((await getSubscription(backend, SECRET, "reader@example.com"))?.lastSentThrough, "2026-12-08T12:47:40Z");
+  });
+});

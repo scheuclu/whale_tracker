@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Bell, MailCheck } from "lucide-react";
 import { trackEvent } from "@/lib/analytics";
+import type { FollowKind } from "@/lib/notify";
 import type { WatchKind } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
 import { BUTTON_PRIMARY, FIELD } from "./ui";
@@ -35,15 +36,19 @@ const COPY: Record<WatchKind, (label: string) => { title: string; body: string }
  * address ever reaches analytics: the event carries the kind and the page's
  * public id only.
  */
-export function NotifyMe({ kind, id, label, className }: { kind: WatchKind; id: string; label: string; className?: string }) {
-  const account = useAccount();
+/**
+ * The box's form state and its one request, shared by every "Email me":
+ * this box, the front page's (`app/hero-signup.tsx`) and the track-record
+ * rows (`app/home-track-actions.tsx`). `POST /api/auth/email` with the
+ * follow; the event carries the kind, the public id and the outcome (plus
+ * where the box sits, when it is not an entity page's own), never the
+ * address.
+ */
+export function useEmailMe(follow: { kind: FollowKind; id: string }, from?: string) {
   const [email, setEmail] = useState("");
   const [sending, setSending] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  if (account.status === "signed_in") return null;
-  const copy = COPY[kind](label);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,7 +59,7 @@ export function NotifyMe({ kind, id, label, className }: { kind: WatchKind; id: 
       const res = await fetch("/api/auth/email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, next: window.location.pathname, follow: { kind, id } }),
+        body: JSON.stringify({ email, next: window.location.pathname, follow: { kind: follow.kind, id: follow.id } }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
       if (res.ok) {
@@ -69,9 +74,19 @@ export function NotifyMe({ kind, id, label, className }: { kind: WatchKind; id: 
       setError("Network error. Please try again.");
     } finally {
       setSending(false);
-      trackEvent("notify_me_submit", { kind, id, outcome });
+      trackEvent("notify_me_submit", { kind: follow.kind, id: follow.id, outcome, ...(from ? { from } : {}) });
     }
   };
+
+  return { email, setEmail, sending, sentTo, error, submit };
+}
+
+export function NotifyMe({ kind, id, label, className }: { kind: WatchKind; id: string; label: string; className?: string }) {
+  const account = useAccount();
+  const { email, setEmail, sending, sentTo, error, submit } = useEmailMe({ kind, id });
+
+  if (account.status === "signed_in") return null;
+  const copy = COPY[kind](label);
 
   return (
     <section

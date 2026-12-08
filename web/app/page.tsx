@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
-import Image from "next/image";
 import { Bell, Mail, Star, Users } from "lucide-react";
 import { getFilingSpan } from "@/lib/entities";
 import { getInsiderTotals, getInsiderTrades, type InsiderTradeRow } from "@/lib/insider-queries";
 import { getConsensusTickers, getPipeline, getTransactions, type TransactionRow } from "@/lib/queries";
-import { getTrackLeaderboard, points, type TrackScoreRow } from "@/lib/track-queries";
 import { assetLabel } from "@/lib/asset-label";
 import { insiderIssuerHref, memberHref, memberLabel, relativeTime, shortDate, tickerHref, usd } from "@/lib/format";
 import { pageMetadata } from "@/lib/seo";
@@ -15,35 +13,46 @@ import { Card, DivergingSplit, SectionTitle } from "./charts";
 import { ActionBadge, Amount, BUTTON, MoneyText, PartyBadge, TickerChip } from "./ui";
 import { MemberAvatar } from "./avatar";
 import { GroupedList, LIST_FOOT_LINK, ROW_LINK } from "./grouped-list";
-import { IntervalBar, Points, intervalText } from "./track-ui";
 import { LiveRelativeTime } from "./live-relative-time";
-import { SignalsAndConvergence } from "./signals";
+import { RankingCompanions, TrackGlimpse } from "./home-track";
+import { AlertsThisWeek } from "./home-alerts";
+import { HeroSignup } from "./hero-signup";
+import { TelegramChannelLink } from "./telegram-channel-link";
+import { TrackedLink } from "./tracked-link";
+import { HOOK_HEADLINE, HOOK_SUBLINE, X_ACCOUNT, X_ACCOUNT_URL } from "@/lib/home-hook";
+import { BothSidesSection } from "./signals";
 import { AlertsCta } from "./account-client";
 import { Quiet } from "./page-header";
 import { ChevronRight } from "lucide-react";
-import heroImage from "./home-hero.png";
+import { HeroArt } from "./hero-art";
 
 /**
- * The landing page. What the site is, in one screen, then the evidence:
- * what is happening right now, both sources side by side (never summed),
- * whose trades were followed by the biggest moves, where members agree, and
- * how alerts reach you. The live feed itself is `/feed`.
+ * The landing page. First impression: this site tells you when Congress
+ * (and company insiders) trade, and you can have that as an email, free, in
+ * seconds. So the hero is the alert sign-up (an address and nothing else,
+ * `HeroSignup`), with the Telegram channel and the X feed as quieter
+ * alternatives; under it, the proof that alerts happen (the latest from the
+ * alert log); then the track record, reframed as the reason to care whom
+ * you follow, each row with its own "Email me"; then late filers, the
+ * insiders' ranking, the weekly recap; then the data as filed. The live feed
+ * itself is `/feed`.
  */
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
-  let lead = "Every stock trade members of Congress disclose under the STOCK Act";
+  // Counts only: a share preview has no room for a range's caveat.
+  let filed = "Every disclosed trade";
   try {
     const p = await getPipeline();
-    lead = `${p.totals.transactions.toLocaleString("en-US")} stock trades disclosed by ${p.totals.members.toLocaleString("en-US")} members of Congress under the STOCK Act`;
+    filed = `${p.totals.transactions.toLocaleString("en-US")} disclosed trades by ${p.totals.members.toLocaleString("en-US")} members`;
   } catch {
     /* generic copy */
   }
   return pageMetadata({
-    title: "FatCat Watch: congressional and insider stock trades",
+    title: "FatCat Watch: free alerts when Congress trades stocks",
     absoluteTitle: true,
-    description: `${lead}, plus SEC Form 4 corporate insider trades, with free email alerts. Amounts are shown as the ranges filed, never as invented exact figures.`,
+    description: `Free email alerts when members of Congress disclose stock trades: one email the morning after, plus a heads-up when several members or company insiders trade the same stock. ${filed} under the STOCK Act, SEC Form 4 insider trades, late filers and a track record, all as filed.`,
     path: "/",
   });
 }
@@ -77,18 +86,21 @@ export default async function HomePage() {
   ]);
 
   return (
-    <div className="space-y-16 sm:space-y-24">
+    <div className="space-y-16 sm:space-y-20">
       <SiteStructuredData />
-      <Hero
+      <Hero updatedAt={pipeline?.lastUpdated ?? null} />
+      <AlertsThisWeek />
+      <div className="space-y-5 sm:space-y-6">
+        <TrackGlimpse />
+        <RankingCompanions />
+      </div>
+      <AsFiled
         trades={pipeline?.totals.transactions ?? null}
         members={pipeline?.totals.members ?? null}
         insiderTrades={insiderTotals?.trades ?? null}
         issuers={insiderTotals?.issuers ?? null}
-        updatedAt={pipeline?.lastUpdated ?? null}
       />
-      <SignalsAndConvergence />
-      <TwoSources />
-      <TrackRecords />
+      <BothSidesSection />
       <Consensus />
       <HowAlertsWork />
     </div>
@@ -97,18 +109,88 @@ export default async function HomePage() {
 
 /* ------------------------------------------------------------------ hero */
 
-function Hero({
+/**
+ * The hook: you will know when they trade, and the box that makes it so,
+ * beside the art that catches the eye.
+ *
+ * From `lg` the words and the art share one row (words left, art right).
+ * Below `lg` they stack, the art first: on a phone it is what catches the
+ * eye, and the headline, the box and the alternatives follow above the
+ * fold. The DOM keeps the words first, so the h1 still leads for a screen
+ * reader. The art sits outside every reveal wrapper: first-load content is
+ * never held at opacity 0 (CLAUDE.md, the page-in fade).
+ */
+function Hero({ updatedAt }: { updatedAt: string | null }) {
+  return (
+    <section className="pt-1 sm:pt-2">
+      <div className="grid items-center gap-5 sm:gap-7 lg:grid-cols-[minmax(0,1fr)_27rem] lg:gap-10">
+        <div className="apple-headline-reveal text-center lg:text-left">
+          <p className="inline-flex items-center gap-2 rounded-full bg-fill/85 px-3 py-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+            <span className="size-1.5 rounded-full bg-ok motion-safe:animate-pulse" aria-hidden />
+            Updated <LiveRelativeTime iso={updatedAt} initial={relativeTime(updatedAt)} />
+          </p>
+          <h1 className="mx-auto mt-4 max-w-[20ch] text-balance text-[40px] font-bold leading-[1.04] tracking-[-0.035em] text-foreground sm:mt-5 sm:text-[58px] lg:mx-0 lg:max-w-none lg:text-[46px] xl:text-[50px]">
+            <span className="block">{HOOK_HEADLINE[0]}</span>{" "}
+            <span className="block text-muted-foreground">{HOOK_HEADLINE[1]}</span>
+          </h1>
+          <p className="mx-auto mt-4 max-w-[34rem] text-pretty text-[17px] leading-relaxed text-ink-2 sm:mt-5 sm:text-[19px] lg:mx-0">
+            {HOOK_SUBLINE}
+          </p>
+          <HeroSignup className="mx-auto mt-6 sm:mt-7 lg:mx-0" />
+          <FollowAlong />
+        </div>
+        {/* The slot widths here are HeroArt's `sizes`: keep them in step. */}
+        <figure className="order-first mx-auto w-full max-w-[18rem] sm:max-w-[26rem] lg:order-none lg:max-w-none">
+          <HeroArt className="h-auto w-full" />
+        </figure>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The quieter ways to the same alerts, no address needed: the public
+ * Telegram channel (only where one is configured) and the X account that
+ * posts the alert log.
+ */
+function FollowAlong() {
+  return (
+    <p className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[13px] text-muted-foreground lg:justify-start">
+      <span>Or follow along:</span>
+      <TelegramChannelLink from="home_hero" variant="inline">
+        Telegram channel
+      </TelegramChannelLink>
+      <TrackedLink
+        href={X_ACCOUNT_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        event="x_follow_click"
+        props={{ from: "home_hero" }}
+        data-x-follow
+        className="inline-flex items-center gap-1 font-medium text-ink-2 hover:text-foreground"
+      >
+        {X_ACCOUNT} on X
+      </TrackedLink>
+    </p>
+  );
+}
+
+/* --------------------------------------------------------------- as filed */
+
+/**
+ * The rest of the site, introduced once: what the data holds (counts only)
+ * and the newest filings from both sources.
+ */
+function AsFiled({
   trades,
   members,
   insiderTrades,
   issuers,
-  updatedAt,
 }: {
   trades: number | null;
   members: number | null;
   insiderTrades: number | null;
   issuers: number | null;
-  updatedAt: string | null;
 }) {
   const figures = [
     trades != null ? { value: trades.toLocaleString("en-US"), label: "congressional trades" } : null,
@@ -118,64 +200,44 @@ function Hero({
   ].filter((f): f is { value: string; label: string } => f != null);
 
   return (
-    <section className="apple-headline-reveal pt-2 text-center sm:pt-8">
-      <p className="inline-flex items-center gap-2 rounded-full bg-fill/85 px-3 py-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-        <span className="size-1.5 rounded-full bg-ok motion-safe:animate-pulse" aria-hidden />
-        Updated <LiveRelativeTime iso={updatedAt} initial={relativeTime(updatedAt)} />
-      </p>
-      <h1 className="mx-auto mt-5 max-w-[16ch] text-balance text-[40px] font-bold leading-[1.04] tracking-[-0.035em] text-foreground sm:text-[64px]">
-        See what Congress and insiders are trading.
-      </h1>
-
-      <figure className="mx-auto mt-10 max-w-[44rem]">
-        {/* A cut-out on a transparent ground, so it sits on the page in light and dark mode alike. */}
-        <Image
-          src={heroImage}
-          alt="Satirical illustration: Nancy Pelosi drawn as a fat cat with cat ears and paws, in a pinstripe suit with a cigar, sitting in a pile of cash, gold coins and stock certificates, holding up a phone whose chart reads “Insider gains”."
-          sizes="(min-width: 768px) 44rem, 100vw"
-          loading="eager"
-          fetchPriority="high"
-          placeholder="blur"
-          className="h-auto w-full"
-        />
-        {/*<figcaption className="mt-3 text-[12px] text-muted-foreground">
-          Satirical illustration, AI-generated. A disclosed trade is not evidence of wrongdoing.
-        </figcaption>*/}
-      </figure>
-
-      <p className="mx-auto mt-5 max-w-[40rem] text-pretty text-[17px] leading-relaxed text-ink-2 sm:text-[21px]">
-        Every stock trade members of Congress disclose under the STOCK Act, and every large open-market trade
-        company insiders file with the SEC. Reproduced as filed, searchable, and in your inbox when it matters.
-      </p>
-      <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-        <AlertsCta from="home_hero" />
-        <a href="/feed" className={`${BUTTON} h-11 px-6 text-[15px]`}>
-          Browse the live feed
-        </a>
-      </div>
-
-      {figures.length ? (
-        <dl className="mx-auto mt-12 grid max-w-[52rem] grid-cols-2 gap-x-6 gap-y-6 sm:grid-cols-4">
-          {figures.map((f) => (
-            <div key={f.label}>
-              <dt className="sr-only">{f.label}</dt>
-              <dd>
-                <span className="tabular block text-[28px] font-semibold tracking-[-0.02em] text-foreground sm:text-[34px]">
-                  {f.value}
-                </span>
-                <span className="text-[13px] text-muted-foreground">{f.label}</span>
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-    </section>
+    <div className="space-y-10 sm:space-y-12">
+      <section className="apple-headline-reveal text-center">
+        <h2 className="text-balance text-[30px] font-bold leading-[1.08] tracking-[-0.03em] text-foreground sm:text-[40px]">
+          Every trade, as filed.
+        </h2>
+        <p className="mx-auto mt-3 max-w-[40rem] text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
+          Every stock trade members of Congress disclose under the STOCK Act, and every large open-market trade company
+          insiders file with the SEC. Amounts stay the ranges filed; searchable, and in your inbox when it matters.
+        </p>
+        {figures.length ? (
+          <dl className="mx-auto mt-7 grid max-w-[52rem] grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-4">
+            {figures.map((f) => (
+              <div key={f.label}>
+                <dt className="sr-only">{f.label}</dt>
+                <dd>
+                  <span className="tabular block text-[26px] font-semibold tracking-[-0.02em] text-foreground sm:text-[30px]">
+                    {f.value}
+                  </span>
+                  <span className="text-[13px] text-muted-foreground">{f.label}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        <div className="mt-7 flex justify-center">
+          <a href="/feed" className={`${BUTTON} h-10 px-5 text-[14px]`}>
+            Browse the live feed
+          </a>
+        </div>
+      </section>
+      <TwoSources />
+    </div>
   );
 }
 
 /* ----------------------------------------------------------- two sources */
 
-const LATEST = 6;
+const LATEST = 4;
 /** Rows read to find LATEST filings: one filing can hold dozens of trades. */
 const ROWS_READ = 300;
 
@@ -356,65 +418,6 @@ function InsiderFiling({ rows }: { rows: InsiderTradeRow[] }) {
         ))}
       </div>
     </li>
-  );
-}
-
-/* --------------------------------------------------------- track records */
-
-async function TrackRecords() {
-  let ranked: TrackScoreRow[] = [];
-  try {
-    const board = await getTrackLeaderboard(90);
-    ranked = board.available ? board.ranked.slice(0, 5) : [];
-  } catch {
-    return null;
-  }
-  if (!ranked.length) return null;
-  const scale = Math.max(...ranked.flatMap((r) => [Math.abs(r.trade.lo ?? 0), Math.abs(r.trade.hi ?? 0), Math.abs(r.trade.score)]), 0.01);
-  return (
-    <section>
-      <SectionTitle
-        kicker="Track record · 90 trading days"
-        right={
-          <a href="/rankings" className="ink-link text-[13px]">
-            Full ranking →
-          </a>
-        }
-      >
-        Whose trades were followed by the biggest moves
-      </SectionTitle>
-      <p className="mb-4 max-w-[68ch] text-[14px] leading-relaxed text-muted-foreground">
-        How the stocks each member traded moved over the next 90 trading days against the S&amp;P 500, read the way
-        the trade pointed. A stock&apos;s move, not anyone&apos;s profit, and not evidence of wrongdoing. The bar is a 90%
-        interval: one that crosses the line cannot be told apart from no edge.
-      </p>
-      <GroupedList>
-        {ranked.map((r) => (
-          <li key={r.member_name} className={`${ROW} grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-x-3 sm:grid-cols-[1.5rem_minmax(0,22rem)_minmax(8rem,1fr)_5.5rem]`}>
-            <span className="tabular text-[13px] text-muted-foreground">{r.rank}</span>
-            <span className="flex min-w-0 items-center gap-2.5">
-              <MemberAvatar name={r.member_name} bioguideId={r.bioguide_id} size="sm" />
-              <a href={memberHref(r.member_name, r.bioguide_id)} className={`${ROW_LINK} min-w-0 truncate`}>
-                {memberLabel(r.member_name, null, r.state, r.district, r.chamber)}
-              </a>
-              <PartyBadge party={r.party} />
-            </span>
-            <IntervalBar
-              className="hidden sm:block"
-              score={r.trade.score}
-              lo={r.trade.lo}
-              hi={r.trade.hi}
-              scale={scale}
-              label={`${points(r.trade.score)} points, 90% interval ${intervalText(r.trade.lo, r.trade.hi)}`}
-            />
-            <span className="text-right text-[15px] font-semibold">
-              <Points value={r.trade.score} />
-              <span className="block text-[11.5px] font-normal text-muted-foreground">{plural(r.n, "decision")}</span>
-            </span>
-          </li>
-        ))}
-      </GroupedList>
-    </section>
   );
 }
 

@@ -331,20 +331,24 @@ function SourceLine({
   const f = src.follow;
   const what = !f
     ? null
-    : f.kind === "member"
+    : f.kind === "feed"
+      ? <a href="/" className="hover:underline">the front page</a>
+      : f.kind === "member"
       ? <a href={memberHref(names.members.get(f.id) ?? f.id, f.id)} className="hover:underline">{names.members.get(f.id) ?? f.id}</a>
       : f.kind === "ticker"
         ? <a href={tickerHref(f.id)} className="font-mono hover:underline">{f.id}</a>
         : <a href={insiderHref(names.insiders.get(f.id), f.id)} className="hover:underline">{names.insiders.get(f.id) ?? `CIK ${f.id}`}</a>;
   const when = src.at ? shortDate(src.at.slice(0, 10)) : null;
+  // The front page's box has no entity: "on the front page", not "on X's page".
+  const where = f?.kind === "feed" ? what : <>{what}&rsquo;s page</>;
   return (
     <p data-admin-source={src.kind} className="text-[13px] text-muted-foreground">
       {src.kind === "notify_me" ? (
         <>
-          <span className="font-medium text-ink-2">Came through “Email me”</span> on {what}&rsquo;s page, {when}
+          <span className="font-medium text-ink-2">Came through “Email me”</span> on {where}, {when}
         </>
       ) : src.kind === "notify_me_later" ? (
-        <>Existing account; first used “Email me” on {what}&rsquo;s page, {when}</>
+        <>Existing account; first used “Email me” on {where}, {when}</>
       ) : src.kind === "unknown" ? (
         <>Signed up before the route was recorded</>
       ) : (

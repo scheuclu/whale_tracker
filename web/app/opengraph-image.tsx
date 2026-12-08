@@ -1,30 +1,32 @@
 import { ImageResponse } from "next/og";
-import { getPipeline } from "@/lib/queries";
-import { getInsiderTotals } from "@/lib/insider-queries";
-import { CARD_HEADERS, CardMasthead, HAIRLINE, INK, KICKER, PAPER, DISPLAY, TILE, cardFontsOrDefault } from "./share-card";
+import { getLateTotals, getPipeline } from "@/lib/queries";
+import { HOOK_HEADLINE } from "@/lib/home-hook";
+import { CARD_HEADERS, CardMasthead, DISPLAY, INK, KICKER, PAPER, Stat, TILE, cardFontsOrDefault, count, noun, type CardStat } from "./share-card";
 
 export const alt =
-  "FatCat Watch — US congressional and corporate-insider stock trades, from STOCK Act and SEC Form 4 filings";
+  "FatCat Watch — free email alerts when members of Congress disclose stock trades, with company-insider clusters, late filers and a track record";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 // Live counts, re-rendered at most hourly: link previews are cached by the
 // sites that fetch them anyway, and the pipeline itself runs every few hours.
 export const revalidate = 3600;
 
-type Headline = { value: string; label: string };
-
 /**
- * Counts only — never an amount. A congressional total is a range, and a
- * share card has no room to say so; a count needs no caveat.
+ * Counts only — never an amount, and no member named: a congressional total
+ * is a range, and a card has no room for its caveat; a count needs none.
+ * The hook is the landing page's own headline (lib/home-hook.ts): you will
+ * know when they trade. The counts say what there is to know about: the
+ * trades, the members filing them, and how many were filed late (measured
+ * the way /rankings?view=late measures them).
  */
-async function headlines(): Promise<{ stats: Headline[]; synced: string | null }> {
-  const stats: Headline[] = [];
+async function headlines(): Promise<{ stats: CardStat[]; synced: string | null }> {
+  const stats: CardStat[] = [];
   let synced: string | null = null;
   try {
     const p = await getPipeline();
     stats.push(
-      { value: p.totals.transactions.toLocaleString("en-US"), label: "congressional trades" },
-      { value: p.totals.members.toLocaleString("en-US"), label: "members trading" }
+      { value: count(p.totals.transactions), label: "congressional trades" },
+      { value: count(p.totals.members), label: "members trading" }
     );
     const t = p.lastUpdated ? Date.parse(p.lastUpdated.replace(" ", "T")) : NaN;
     if (!Number.isNaN(t)) {
@@ -36,21 +38,22 @@ async function headlines(): Promise<{ stats: Headline[]; synced: string | null }
       });
     }
   } catch {
-    /* no database at render time: the card falls back to the static copy */
+    /* no database at render time: the card keeps its headline */
   }
   try {
-    const trades = (await getInsiderTotals()).trades;
-    if (trades) stats.push({ value: trades.toLocaleString("en-US"), label: "insider trades" });
+    const late = await getLateTotals();
+    if (late.late_trades) stats.push({ value: count(late.late_trades), label: `${noun(late.late_trades, "trade")} filed late` });
   } catch {
-    /* a database from before the insider source */
+    /* a database from before the late figures */
   }
   return { stats, synced };
 }
 
 export async function renderShareCard() {
   const { stats, synced } = await headlines();
-  // The site's v3 canvas (globals.css): the app icon, a bold tight
-  // headline, the counts in a white tile. No glow.
+  // The site's v3 canvas (globals.css): the app icon, the landing page's
+  // two-sentence headline (the second in the secondary grey), the counts in
+  // a white tile. No glow, no chart.
   return new ImageResponse(
     (
       <div
@@ -72,32 +75,26 @@ export async function renderShareCard() {
           }
         />
 
-        <div style={{ display: "flex", flexDirection: "column", marginTop: "auto", gap: 16 }}>
-          <div
-            style={{
-              display: "flex",
-              fontSize: 21,
-              fontWeight: 600,
-              color: KICKER,
-            }}
-          >
-            STOCK Act · SEC Form 4
+        <div style={{ display: "flex", flexDirection: "column", marginTop: "auto", gap: 14 }}>
+          <div style={{ display: "flex", fontSize: 21, fontWeight: 600, color: KICKER }}>
+            Free alerts · House and Senate
           </div>
           <div
             style={{
               display: "flex",
+              flexDirection: "column",
               fontFamily: DISPLAY,
-              fontSize: 68,
-              lineHeight: 1.06,
-              letterSpacing: "-0.03em",
-              maxWidth: 1040,
+              fontSize: 78,
+              lineHeight: 1.04,
+              letterSpacing: "-0.035em",
             }}
           >
-            What members of Congress and corporate insiders are trading.
+            <div style={{ display: "flex" }}>{HOOK_HEADLINE[0]}</div>
+            <div style={{ display: "flex", color: INK[3] }}>{HOOK_HEADLINE[1]}</div>
           </div>
-          <div style={{ display: "flex", fontSize: 26, lineHeight: 1.45, color: INK[2], maxWidth: 1056 }}>
-            Disclosures from the House and Senate, and open-market Form 4 trades. Amounts are shown as the ranges
-            members file.
+          <div style={{ display: "flex", fontSize: 25, lineHeight: 1.4, color: INK[2], maxWidth: 1040 }}>
+            One free email the morning after a member of Congress discloses a stock trade. Amounts as the ranges
+            filed.
           </div>
         </div>
 
@@ -105,28 +102,14 @@ export async function renderShareCard() {
           style={{
             display: "flex",
             alignItems: "flex-end",
-            marginTop: 36,
-            padding: "26px 32px",
+            marginTop: 30,
+            padding: "24px 32px",
             borderRadius: 28,
             backgroundColor: TILE,
           }}
         >
           {stats.length ? (
-            stats.map((s, i) => (
-              <div
-                key={s.label}
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  paddingLeft: i ? 36 : 0,
-                  paddingRight: 36,
-                  borderLeft: i ? `1px solid ${HAIRLINE}` : "none",
-                }}
-              >
-                <div style={{ display: "flex", fontSize: 21, color: INK[3] }}>{s.label}</div>
-                <div style={{ display: "flex", marginTop: 8, fontFamily: DISPLAY, fontSize: 54, lineHeight: 1, letterSpacing: "-0.03em" }}>{s.value}</div>
-              </div>
-            ))
+            stats.map((s, i) => <Stat key={s.label} {...s} first={i === 0} />)
           ) : (
             <div style={{ display: "flex", fontSize: 24, color: INK[2] }}>US House · US Senate · SEC EDGAR</div>
           )}

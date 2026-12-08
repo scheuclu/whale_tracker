@@ -140,6 +140,7 @@ export default async function AccountPage({
               insiders: account.insiders,
               clusters: account.clusters,
               weeklyDigest: account.weeklyDigest,
+              congressFeed: Boolean(account.congressFeed),
               emailAlerts: account.emailAlerts,
             }}
           />

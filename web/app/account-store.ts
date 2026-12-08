@@ -46,6 +46,8 @@ export interface Account {
   insiders: string[];
   clusters: boolean;
   weeklyDigest: boolean;
+  /** Every new congressional filing in the digest (the front page's box). Absent from an older server: false. */
+  congressFeed?: boolean;
   emailAlerts: boolean;
 }
 
@@ -281,7 +283,7 @@ export async function changeFollows(change: WatchChange): Promise<boolean> {
 }
 
 export async function saveAccountSettings(
-  settings: Partial<Pick<Account, "emailAlerts" | "clusters" | "weeklyDigest">>
+  settings: Partial<Pick<Account, "emailAlerts" | "clusters" | "weeklyDigest" | "congressFeed">>
 ): Promise<boolean> {
   if (state.status !== "signed_in") return false;
   // Shown at once and put back if the save fails, so a checkbox answers the click.
