@@ -69,6 +69,9 @@ export async function MemberDetail({
   // Paper filings print no symbol, so a member read only from scans has
   // trades and no tickers; "0 tickers" would read as a data fault.
   const tickersUnprinted = detail.tickers === 0 && detail.transcribed > 0;
+  // A scan's trade dates are a model's reading, so its rows have no delay: a
+  // member read only from scans is unmeasured, not on time.
+  const datesUnmeasured = detail.transcribed > 0 && detail.transcribed === detail.trades;
 
   return (
     <div className={PAGE_STACK}>
@@ -123,9 +126,16 @@ export async function MemberDetail({
             />
             <StatTile
               label="Late disclosures"
-              value={String(detail.late_count)}
+              value={datesUnmeasured ? "—" : String(detail.late_count)}
               hint={
-                detail.avg_delay == null ? "past 45 days" : `mean delay ${Math.round(detail.avg_delay)}d`
+                datesUnmeasured
+                  ? "dates transcribed from scans, not measured"
+                  : [
+                      detail.avg_delay == null ? "past 45 days" : `mean delay ${Math.round(detail.avg_delay)}d`,
+                      detail.transcribed ? `${detail.transcribed} transcribed not measured` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
               }
             />
           </section>

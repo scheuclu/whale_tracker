@@ -151,14 +151,36 @@ parser stays faithful to the PDF and the UI flags the row rather than
   trade: someone trading their own account is notified same-day, so that column
   reads 0 however long the filing took, and using it halves the apparent
   lateness. Both are kept — `disclosure_delay_days` and `notification_lag_days`
-  in `stats.py`, mirrored by `DELAY`/`LAG` in `web/lib/queries.ts`. Keep the
-  Python and SQL definitions in agreement.
+  in `stats.py`, mirrored by `DISCLOSURE_DELAY`/`LAG` in `web/lib/queries.ts`.
+  Keep the Python and SQL definitions in agreement. Both are NULL for a
+  transcribed row (below). The plain `DELAY` fragment has no transcription
+  test and exists only because the Form 4 trade list reads it under that
+  name (insider tables have no `parse_method`); a congressional query never
+  uses it (`web/lib/transcribed-dates.test.ts` scans for it).
 - Scanned-PDF transcription (`vision.enabled`) is **on since 2026-10-17**, and
   only because transcribed rows are quarantined from every volume figure,
   cluster and value floor (https://github.com/scheuclu/whale_tracker/issues/1, #42). It was off until that
   quarantine existed. The quarantine is the condition, not a detail: a
   transcribed row must never enter a total, and the grid reader, not the
-  model, decides amount and type. Vision off plus a stored key is a
+  model, decides amount and type. **Its dates are quarantined too** (since
+  2026-12-08): nothing checks the model's reading of a date, and it had read
+  a typed "01/21/2026" as 2016 across McCaul's 51-row February filing and
+  2026 as 2020–2024 on others, which ranked three members as up to ten years
+  late (3,693 / 2,220 / 1,873 days). So a transcribed row has no disclosure
+  delay or notification lag (`stats.disclosure_delay_days(...,
+  transcribed=)`, `DISCLOSURE_DELAY`), is never late, never takes a filing's
+  late prefix or `late_filing` marker, and bounds no first/last trade date
+  (`MEASURED_TX_DATE`: member spans, "last traded", coverage). It is still
+  shown on its row, its date marked "date unverified" with the scan linked.
+  Late shares are over measured rows (`MEASURED`), and the late view says
+  how many transcribed rows and paper-only members it leaves out: they are
+  unmeasured, not on time. "Reproduce what was filed" does not protect a
+  model's year; but nor is a year ever corrected — no plausibility rule
+  either: a one-year misread looks exactly like a real catch-up filing (Keith
+  Self's form does print 01/10/25, Tracey Mann's 08/20/2024). Windows by
+  trade date (last 30/90 days, trades per month) still place a transcribed
+  row where it was read; they count trades and sum nothing, a stated gap.
+  Vision off plus a stored key is a
   legitimate state for debugging; the filings then wait as `failed`/`scanned`
   and are re-queued by `pipeline.retry_scanned` when it is turned back on.
   Model time per run is capped by `vision.budget_seconds` (480 s; scans past
@@ -967,8 +989,9 @@ it.
 - A filing is "late" for the prefix and the `late_filing` alert only when
   **every** trade is past `alerts.late_filing_days` (`stats.filing_late_by_days`).
   N is the longest delay minus the deadline — the report was due that many days
-  after its earliest trade. A row with an unknown delay (contradictory dates)
-  disqualifies the filing rather than being skipped; 0 turns both off.
+  after its earliest trade. A row with an unknown delay (contradictory dates,
+  or any transcribed row) disqualifies the filing rather than being skipped;
+  0 turns both off.
 - The prefix is the first line of the existing filing message, never a second
   message, and survives every degradation step of `format_filing` and
   `format_filing_summary`. Watched filings are split per transaction and do not
@@ -981,7 +1004,10 @@ it.
   on a dry run, and is a marker rather than a message — see *Alert log*.
 - The dashboard's `/rankings?view=late` queries (`LATE` in `web/lib/queries.ts`) must
   reconcile with `getPoliticianTotals` — `web/lib/late.test.ts` asserts it on
-  the committed DB. The monthly series is by month of *filing*: by trade month
-  the recent months always look cleaner than they are.
+  the committed DB, and `transcribed-dates.test.ts` that measured +
+  transcribed + self-contradictory rows account for every trade. Shares are
+  late / `measured_trades`, never late / all trades. The monthly series is by
+  month of *filing*: by trade month the recent months always look cleaner
+  than they are.
 - `audit.check_late_filings` (INFO) lists the week's filings with late trades;
   it reuses `stats.disclosure_delay_days` so it cannot drift from the prefix.

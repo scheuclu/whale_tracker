@@ -184,7 +184,24 @@ test("buys sit above, sells below, others on the axis; marks come out in date or
     ]
   );
   assert.equal(l.marks[1].y, 0);
-  assert.deepEqual(l.counts, { buy: 1, sell: 1, other: 1, undated: 0, afterFiling: 0 });
+  assert.deepEqual(l.counts, { buy: 1, sell: 1, other: 1, undated: 0, afterFiling: 0, transcribed: 0 });
+});
+
+test("a gutter counts its transcribed marks, so a misread year is never captioned 'as filed'", () => {
+  // McCaul's February 2026 scan: a typed 01/21/2026 read by the model as
+  // 2016. The marks are set apart all the same; the gutter says they are scans.
+  const rows = [
+    ...["2016-01-21", "2016-01-29", "2016-01-30"].map((d) => trade(d, "purchase", { transcribed: 1 })),
+    ...["2026-03-02", "2026-05-01", "2026-06-15", "2026-08-20", "2026-09-01"].map((d) =>
+      trade(d, "purchase", { transcribed: 1 })
+    ),
+    trade("2016-02-01", "sale"),
+  ];
+  const l = layoutTimeline(rows, { width: 1000, today: "2026-10-18" });
+  assert.equal(l.early?.count, 4);
+  assert.equal(l.early?.transcribed, 3, "three of the four early marks are scans");
+  assert.equal(l.counts.transcribed, 8, "every scan row is counted, placed or not");
+  assert.equal(l.late, null);
 });
 
 test("mergeBins folds +N counters that would print on top of each other", () => {

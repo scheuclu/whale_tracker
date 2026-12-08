@@ -78,13 +78,20 @@ def trade_direction(action: str, option_kind: str | None = None,
 # nothing to any volume sum, cluster volume or per-member floor: the amount
 # is a checkbox read off a scan, not a bracket parsed from a filed text
 # layer, and a wrong one would corrupt the totals in the one place nobody
-# checks. Mirrors `TRANSCRIBED` in web/lib/queries.ts — keep them in step.
+# checks. Their dates are quarantined the same way (`disclosure_delay_days`):
+# a vision model's reading of a date has no second reader to check it.
+# Mirrors `TRANSCRIBED` in web/lib/queries.ts — keep them in step.
 TRANSCRIBED_METHOD = "vision"
+
+
+def is_transcribed(parse_method: str | None) -> bool:
+    """Whether a row was read by transcribing a scanned paper filing."""
+    return parse_method == TRANSCRIBED_METHOD
 
 
 def counts_toward_volume(parse_method: str | None) -> bool:
     """Whether a row's disclosed amount may enter a total."""
-    return parse_method != TRANSCRIBED_METHOD
+    return not is_transcribed(parse_method)
 
 
 @dataclass
@@ -228,7 +235,9 @@ def ticker_stats(conn: sqlite3.Connection, window_days: int | None = None,
                 s.sell_volume.add(*amounts)
                 s.sell_floors[member] = s.sell_floors.get(member, 0) + _floor_cents(*amounts)
 
-        if r["tx_date"] and (s.last_tx_date is None or r["tx_date"] > s.last_tx_date):
+        # A transcribed trade date is a model's reading: it is no one's "last
+        # trade" (`MEASURED_TX_DATE` in web/lib/queries.ts).
+        if priced and r["tx_date"] and (s.last_tx_date is None or r["tx_date"] > s.last_tx_date):
             s.last_tx_date = r["tx_date"]
 
     for s in stats.values():
@@ -412,7 +421,9 @@ def filing_late_by_days(delays, deadline_days: int) -> int | None:
     None when the feature is off (`deadline_days` 0), when any trade is
     inside the deadline — the filing is then partly on time, and the
     per-trade lines say which rows were not — or when any delay is unknown:
-    a filing whose dates contradict each other cannot be called all-late.
+    a filing whose dates contradict each other cannot be called all-late,
+    and neither can a transcribed one, whose every delay is None
+    (`disclosure_delay_days`).
     """
     if deadline_days <= 0:
         return None
@@ -465,15 +476,17 @@ def politician_stats(conn: sqlite3.Connection, window_days: int | None = None,
             a["sell_count"] += 1
         if r["ticker"]:
             a["tickers"].add(r["ticker"])
-        if counts_toward_volume(r["parse_method"]):
+        transcribed = is_transcribed(r["parse_method"])
+        if not transcribed:
             a["volume"].add(r["amount_min_cents"], r["amount_max_cents"],
                             r["amount_exact_cents"])
         else:
             a["transcribed_count"] += 1
-        delay = disclosure_delay_days(r["tx_date"], r["filing_date"])
+        delay = disclosure_delay_days(r["tx_date"], r["filing_date"], transcribed=transcribed)
         if delay is not None:
             a["delays"].append(delay)
-        lag = notification_lag_days(r["tx_date"], r["notification_date"])
+        lag = notification_lag_days(r["tx_date"], r["notification_date"],
+                                    transcribed=transcribed)
         if lag is not None:
             a["lags"].append(lag)
 
@@ -488,7 +501,8 @@ def politician_stats(conn: sqlite3.Connection, window_days: int | None = None,
     return out[:limit]
 
 
-def disclosure_delay_days(tx_date: str | None, filing_date: str | None) -> int | None:
+def disclosure_delay_days(tx_date: str | None, filing_date: str | None, *,
+                          transcribed: bool = False) -> int | None:
     """Days from trade to disclosure — the STOCK Act's 45-day clock.
 
     Measured against the date the report reached the Clerk, NOT the report's
@@ -501,17 +515,34 @@ def disclosure_delay_days(tx_date: str | None, filing_date: str | None) -> int |
     Returns None when the dates contradict each other. A few filings carry a
     mistyped year, and a negative delay is not a fact about anyone's
     behaviour.
+
+    Also None for a `transcribed` row (a scanned paper filing, see
+    `is_transcribed`): its trade date is a vision model's reading, and no
+    second reader checks it the way the grid reader checks the amount. By
+    2026-12-08 the model had read a typed "01/21/2026" as 2016 across a
+    51-row filing and other 2026 dates as 2020, 2021, 2023 and 2024, which
+    ranked three members as up to ten years late. A misread one year off
+    would look exactly like a real catch-up filing (some forms do print
+    last year), so no plausibility test can tell the two apart. The filing
+    date comes from the Clerk's index and is fine; the trade date is what
+    cannot be vouched for. Mirrors `DELAY` in web/lib/queries.ts.
     """
+    if transcribed:
+        return None
     return _day_gap(tx_date, filing_date)
 
 
-def notification_lag_days(tx_date: str | None, notification_date: str | None) -> int | None:
+def notification_lag_days(tx_date: str | None, notification_date: str | None, *,
+                          transcribed: bool = False) -> int | None:
     """Days from trade to the member learning of it.
 
     Distinct from the disclosure delay and worth keeping: a nonzero lag means
     the member was not the one placing the trade — a spouse's account, a
     managed portfolio, or a trust. It carries no compliance meaning on its own.
+    None for a transcribed row: both dates are the model's reading.
     """
+    if transcribed:
+        return None
     return _day_gap(tx_date, notification_date)
 
 

@@ -28,7 +28,8 @@ from pathlib import Path
 from .amounts import BRACKETS
 from .db import ALERTS_RECORDED_SINCE, COUNTED_STATUSES, connect
 from .ptr import TICKER_FROM_NAME_NOTE
-from .stats import STOCK_ACT_DEADLINE_DAYS, TRANSCRIBED_METHOD, disclosure_delay_days
+from .stats import (STOCK_ACT_DEADLINE_DAYS, TRANSCRIBED_METHOD, disclosure_delay_days,
+                    is_transcribed)
 
 # Severity ordering, worst first.
 ERROR, WARN, INFO = "error", "warning", "info"
@@ -404,12 +405,13 @@ def check_late_filings(conn, today: date | None = None) -> list[Finding]:
     not an allegation. The delay is trade date → filing date, never the
     report's notification column, and it is computed by the same
     `stats.disclosure_delay_days` as the statistics and the Telegram prefix,
-    so this line cannot drift from either.
+    so this line cannot drift from either. A transcribed filing has no
+    delay (its trade dates are a model's reading) and is never listed.
     """
     now = today or date.today()
     since = (now - timedelta(days=LATE_FILING_LOOKBACK_DAYS)).isoformat()
     rows = _rows(conn, f"""
-        SELECT f.chamber, f.doc_id, f.filing_date, t.tx_date,
+        SELECT f.chamber, f.doc_id, f.filing_date, t.tx_date, f.parse_method,
                COALESCE(p.full_name, f.filer_name) AS member_name
         FROM transactions t
         JOIN filings f ON f.id = t.filing_id
@@ -425,7 +427,8 @@ def check_late_filings(conn, today: date | None = None) -> list[Finding]:
             "member": r["member_name"], "trades": 0, "late": 0, "worst": 0,
         })
         entry["trades"] += 1
-        delay = disclosure_delay_days(r["tx_date"], r["filing_date"])
+        delay = disclosure_delay_days(r["tx_date"], r["filing_date"],
+                                      transcribed=is_transcribed(r["parse_method"]))
         if delay is not None and delay > STOCK_ACT_DEADLINE_DAYS:
             entry["late"] += 1
             entry["worst"] = max(entry["worst"], delay)

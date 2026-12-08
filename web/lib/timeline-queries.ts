@@ -1,5 +1,5 @@
 import { getDb } from "./db";
-import { COUNTED, DELAY, TRANSCRIBED, hasOptionColumns } from "./queries";
+import { COUNTED, DISCLOSURE_DELAY, TRANSCRIBED, hasOptionColumns } from "./queries";
 
 /**
  * One trade as the "when did they trade" timeline plots it (app/timeline.tsx):
@@ -29,7 +29,7 @@ export type TimelineTrade = {
   district: string | null;
   chamber: string | null;
   pdf_url: string;
-  /** Trade → filing, NULL when the dates contradict (see `DELAY`). */
+  /** Trade → filing, NULL when the dates contradict (see `DISCLOSURE_DELAY`; NULL for a transcribed row). */
   delay_days: number | null;
   transcribed: number;
   option_kind: string | null;
@@ -60,7 +60,7 @@ export async function getTimelineTrades(opts: { ticker?: string; member?: string
               COALESCE(p.full_name, f.filer_name) AS member_name,
               p.party, p.state, p.district, p.chamber, p.bioguide_id,
               f.pdf_url,
-              ${DELAY} AS delay_days,
+              ${DISCLOSURE_DELAY} AS delay_days,
               ${TRANSCRIBED} AS transcribed,
               ${hasOptionColumns(db) ? "t.option_kind" : "NULL AS option_kind"}
        FROM transactions t

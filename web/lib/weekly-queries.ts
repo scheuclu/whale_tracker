@@ -4,7 +4,7 @@ import { getAlerts, type AlertRow } from "./alert-queries";
 import { ISSUER_SELECT, getInsiderTotals, type InsiderTotals, type IssuerRow } from "./insider-queries";
 import {
   COUNTED,
-  DELAY,
+  DISCLOSURE_DELAY,
   LATE,
   MID,
   OPEN_ENDED,
@@ -28,7 +28,7 @@ import { formatWeek, isoWeekOf, shiftWeek, weekRange, compareWeeks, type IsoWeek
  * No new definition lives here. Every figure is built from the query
  * layer's own fragments: `COUNTED`, `TRANSCRIBED`, `VOL_MIN` / `VOLUME_MAX`
  * / `MID` (the disclosed range and the midpoint estimate, transcribed rows
- * excluded), `DELAY` and `LATE` (trade date → filing date, past 45 days) from
+ * excluded), `DISCLOSURE_DELAY` and `LATE` (trade date → filing date, past 45 days) from
  * queries.ts; `ISSUER_SELECT` and `getInsiderTotals` (shares × reported price,
  * implausible rows worth nothing) from insider-queries.ts. The rows
  * come from `getTransactions` and `getAlerts` themselves. weekly.test.ts
@@ -159,7 +159,7 @@ export type WeekFiling = {
   volume_min: number;
   volume_max: number | null;
   transcribed: number;
-  /** Longest and shortest trade → filing delay on the filing (`DELAY`); NULL
+  /** Longest and shortest trade → filing delay on the filing (`DISCLOSURE_DELAY`); NULL
    *  when no row's dates allow one. */
   max_delay: number | null;
   min_delay: number | null;
@@ -185,8 +185,8 @@ export async function getWeekFilings(range: FiledRange): Promise<WeekFiling[]> {
               SUM(COALESCE(${VOL_MIN}, 0)) AS volume_min,
               ${VOLUME_MAX} AS volume_max,
               SUM(${TRANSCRIBED}) AS transcribed,
-              MAX(${DELAY}) AS max_delay,
-              MIN(${DELAY}) AS min_delay,
+              MAX(${DISCLOSURE_DELAY}) AS max_delay,
+              MIN(${DISCLOSURE_DELAY}) AS min_delay,
               SUM(CASE WHEN ${LATE} THEN 1 ELSE 0 END) AS late_trades
        ${FROM_ROWS}
        WHERE ${IN_WEEK}

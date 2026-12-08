@@ -8,6 +8,8 @@
  * fall back to the monogram.
  */
 
+import { shortDate } from "./format";
+
 /** Bioguide ids are one capital letter and six digits: `P000197`. */
 const BIOGUIDE = /^[A-Z]\d{6}$/;
 
@@ -77,6 +79,20 @@ export function longDate(iso: string | null | undefined): string {
   const name = MONTH[Number(m) - 1];
   if (!y || !name || !d) return iso;
   return `${name} ${Number(d)}, ${y}`;
+}
+
+/**
+ * "last traded 03/02/26", from the measured trade dates only. A member whose
+ * every trade was transcribed from a scan has none (`MEASURED_TX_DATE`: a
+ * scan's date is a model's reading), and is told so rather than shown "—".
+ */
+export function lastTradedLabel(
+  last: string | null | undefined,
+  transcribed: number | null | undefined,
+  prefix = "last traded"
+): string {
+  if (last) return `${prefix} ${shortDate(last)}`;
+  return transcribed ? "trade dates transcribed from scans" : `${prefix} —`;
 }
 
 /**

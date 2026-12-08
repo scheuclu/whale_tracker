@@ -1,6 +1,7 @@
 import { Search } from "lucide-react";
 import { insiderIssuerHref, memberHref, shortDate, tickerHref } from "@/lib/format";
 import { searchInsiderIssuers } from "@/lib/insider-queries";
+import { lastTradedLabel } from "@/lib/members";
 import { searchMembers, searchRoster, searchTickers } from "@/lib/queries";
 import { Card, Empty, SectionTitle } from "../charts";
 import { DataError, PAGE_STACK, PageHeader, Quiet } from "../page-header";
@@ -135,7 +136,7 @@ async function Results({ q }: { q: string }) {
                 <span className="text-muted-foreground">{seat(m) || "not matched to the roster"}</span>
                 <span className="ml-auto tabular text-xs text-muted-foreground">
                   {plural(m.trades, "trade")} ·{" "}
-                  {m.tickers ? plural(m.tickers, "ticker") : "no ticker printed"} · last {shortDate(m.last_tx_date)}
+                  {m.tickers ? plural(m.tickers, "ticker") : "no ticker printed"} · {lastTradedLabel(m.last_tx_date, m.transcribed, "last")}
                 </span>
               </a>
             ))}

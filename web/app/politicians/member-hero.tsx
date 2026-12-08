@@ -27,6 +27,16 @@ export function MemberHero({
   const seat = seatLabel(detail.chamber, detail.state, detail.district);
   const party = detail.party ? PARTY_LABEL[detail.party] ?? detail.party : null;
   const sameDay = detail.first_tx_date === detail.last_tx_date;
+  // First/last come from measured dates only (`MEASURED_TX_DATE`): a member
+  // who files only on paper has none, since a scan's dates are a model's
+  // reading. Say so rather than print a span the scans cannot vouch for.
+  const span = !detail.first_tx_date
+    ? detail.transcribed
+      ? "trade dates transcribed from scans, unverified"
+      : null
+    : sameDay
+      ? `traded ${longDate(detail.first_tx_date)}`
+      : `traded ${longDate(detail.first_tx_date)} – ${longDate(detail.last_tx_date)}`;
 
   return (
     <section className="apple-hero-surface apple-card-reveal relative z-20 flex flex-col items-center rounded-[28px] px-5 py-8 text-center sm:px-10 sm:py-11">
@@ -49,10 +59,8 @@ export function MemberHero({
         {tradeSummary(detail)}.
       </p>
       <p className="tabular mt-1.5 text-[13px] font-medium text-muted-foreground sm:text-[14px]">
-        {detail.filings} filing{detail.filings === 1 ? "" : "s"} ·{" "}
-        {sameDay
-          ? `traded ${longDate(detail.first_tx_date)}`
-          : `traded ${longDate(detail.first_tx_date)} – ${longDate(detail.last_tx_date)}`}
+        {detail.filings} filing{detail.filings === 1 ? "" : "s"}
+        {span ? ` · ${span}` : null}
       </p>
       <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
         {share}

@@ -232,7 +232,11 @@ def format_filing_summary(member: str, party: str | None, state: str | None,
     dates = sorted(t["tx_date"] for t in transactions if t.get("tx_date"))
     if dates:
         shape.append("traded " + (_mmdd(dates[0]) if dates[0] == dates[-1]
-                                  else f"{_mmdd(dates[0])}–{_mmdd(dates[-1])}"))
+                                  else f"{_mmdd(dates[0])}–{_mmdd(dates[-1])}")
+                     # A scan's dates are a model's reading, said so where shown.
+                     + (" (as transcribed)" if any(t.get("transcribed") for t in transactions)
+                        else ""))
+    # A transcribed row has no delay (`stats.disclosure_delay_days`).
     delays = sorted(t["delay_days"] for t in transactions if t.get("delay_days") is not None)
     if delays:
         shape.append("filed " + (f"{delays[0]}d" if delays[0] == delays[-1]

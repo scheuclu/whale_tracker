@@ -133,7 +133,7 @@ export function monthDay(iso: string | null, today: string): string {
 
 /**
  * The filing reached the Clerk before the trade it reports: a mistyped date.
- * The delay is then NULL (DELAY in lib/queries.ts) and the row is flagged
+ * The delay is then NULL (DISCLOSURE_DELAY in lib/queries.ts) and the row is flagged
  * "date as filed" rather than shown a negative delay.
  */
 export function filedBeforeTrade(txDate: string | null, filingDate: string | null): boolean {
