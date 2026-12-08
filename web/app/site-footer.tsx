@@ -39,8 +39,7 @@ const SECTIONS = [
 
 /**
  * How the data is made and kept: the operator pages that left the masthead
- * (Pipeline, Scans, Alerts) and the reference pages. A Contact page joins
- * this list when it exists.
+ * (Pipeline, Scans, Alerts), the reference pages and the contact form.
  */
 const ABOUT = [
   { href: "/methodology", label: "Methodology", note: "how to read and quote the data" },
@@ -49,6 +48,7 @@ const ABOUT = [
   { href: "/alerts", label: "Alert log", note: "every cluster alert sent" },
   { href: "/reports/2026", label: "2026 in review", note: "the year in figures, citable" },
   { href: "/methodology#machines", label: "API and data", note: "JSON, Markdown, CSV" },
+  { href: "/contact", label: "Contact", note: "report a data error, press, feedback" },
 ];
 
 /** The footer's last row: the pages that govern using the site. */

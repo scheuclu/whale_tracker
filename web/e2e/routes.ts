@@ -54,6 +54,7 @@ export const PAGES: PageCase[] = [
   { path: "/signin", noindex: true },
   { path: "/methodology" },
   { path: "/chat" },
+  { path: "/contact" },
   // Embeds (lib/embed.ts): noindex, canonical to the full page they show.
   { path: "/embed/congress-index", canonical: "/rankings?view=index", noindex: true },
   { path: "/embed/congress-index?theme=dark", canonical: "/rankings?view=index", noindex: true },
