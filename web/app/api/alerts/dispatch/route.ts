@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
+  digestWatermark,
   hasDigestMatches,
   matchSubscriberDigest,
   renderDigestEmail,
@@ -50,6 +51,9 @@ async function runDispatch(req: Request) {
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const yesterdayIso = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  // What this run's data covers: each digest sent now is "through" it, and
+  // the next one sends what the pipeline found after it.
+  const through = await digestWatermark().catch(() => null);
   const subscribers = await listVerifiedSubscriptions(backend);
 
   let sentCount = 0;
@@ -63,7 +67,7 @@ async function runDispatch(req: Request) {
       continue;
     }
     const sinceDate = sub.lastSentDate ?? yesterdayIso;
-    const matches = await matchSubscriberDigest(sub, sinceDate);
+    const matches = await matchSubscriberDigest(sub, sinceDate, sub.lastSentThrough ?? null);
     if (!hasDigestMatches(matches)) {
       skippedNoMatch++;
       continue;
@@ -80,7 +84,7 @@ async function runDispatch(req: Request) {
     });
 
     if (res.ok) {
-      await markDigestSent(backend, secret, sub.email, todayIso);
+      await markDigestSent(backend, secret, sub.email, todayIso, new Date(), through);
       sentCount++;
     } else {
       failedCount++;

@@ -98,6 +98,7 @@ export function accountJson(s: StoredSubscription) {
     insiders: s.insiders,
     clusters: s.clusters,
     weeklyDigest: s.weeklyDigest,
+    congressFeed: Boolean(s.congressFeed),
     emailAlerts: s.emailAlerts,
   };
 }

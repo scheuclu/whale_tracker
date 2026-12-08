@@ -30,6 +30,12 @@ export interface StoredSubscription {
   clusters: boolean;
   weeklyDigest: boolean;
   /**
+   * Every new congressional filing in the daily digest, whoever filed it:
+   * the front page's "Email me" box (`lib/notify.ts`, `feed:congress`).
+   * Absent on records from before it existed: false.
+   */
+  congressFeed?: boolean;
+  /**
    * Whether any digest is emailed. False after an unsubscribe link, so the
    * account and its follows survive it. Records written before accounts
    * existed lack the field and read as true: they were double-opted-in.
@@ -37,6 +43,13 @@ export interface StoredSubscription {
   emailAlerts: boolean;
   /** YYYY-MM-DD of the last daily digest sent to this subscriber. */
   lastSentDate: string | null;
+  /**
+   * The newest pipeline stamp (`first_seen_at`, `fired_at`) in the data the
+   * last digest was matched against: the next one sends what is newer
+   * (`matchSubscriberDigest`). Absent on records last sent before it was
+   * kept: the filing-date window applies once more.
+   */
+  lastSentThrough?: string;
   /**
    * How the account came to be, written once when the record is created and
    * never changed after. Absent on records created before it was kept
@@ -170,8 +183,10 @@ export function parseStoredSubscription(body: string): StoredSubscription | null
     insiders: cleanInsiderCiks(r.insiders),
     clusters: Boolean(r.clusters),
     weeklyDigest: Boolean(r.weeklyDigest),
+    congressFeed: Boolean(r.congressFeed),
     emailAlerts: r.emailAlerts === undefined ? true : Boolean(r.emailAlerts),
     lastSentDate,
+    ...(typeof r.lastSentThrough === "string" && ISO_RE.test(r.lastSentThrough) ? { lastSentThrough: r.lastSentThrough } : {}),
     // Parsed here, or the next write of a record (every write starts from a
     // parsed one) would drop them.
     ...provenance({ origin: parseOrigin(r.origin), notifyMeLater: parseNotifyMe(r.notifyMeLater) }),
@@ -251,6 +266,7 @@ export async function upsertSubscription(
       insiders: existing ? existing.insiders : [],
       clusters,
       weeklyDigest,
+      congressFeed: existing?.congressFeed ?? false,
       emailAlerts:
         input.emailAlerts !== undefined
           ? Boolean(input.emailAlerts)
@@ -258,6 +274,7 @@ export async function upsertSubscription(
             ? existing.emailAlerts
             : true,
       lastSentDate: existing ? existing.lastSentDate : null,
+      ...(existing?.lastSentThrough ? { lastSentThrough: existing.lastSentThrough } : {}),
       ...provenance(existing),
     };
 
@@ -360,6 +377,9 @@ export async function signInAccount(
   const norm = normalizeEmail(email);
   if (!norm) throw new Error("Invalid email");
   const box = options.notifyMe ?? null;
+  // The front page's box asks for the Congress feed and the cluster alerts
+  // (lib/notify.ts); a page's box asks for one follow (in `local`).
+  const feed = box?.kind === "feed";
   const sub = await mutateSubscription(
     backend,
     secret,
@@ -374,10 +394,12 @@ export async function signInAccount(
       members: cleanMembers([...(existing?.members ?? []), ...(local.members ?? [])]),
       tickers: cleanTickers([...(existing?.tickers ?? []), ...(local.tickers ?? [])]),
       insiders: cleanInsiderCiks([...(existing?.insiders ?? []), ...(local.insiders ?? [])]),
-      clusters: existing?.clusters ?? false,
+      clusters: feed || (existing?.clusters ?? false),
       weeklyDigest: existing?.weeklyDigest ?? false,
+      congressFeed: feed || (existing?.congressFeed ?? false),
       emailAlerts: box ? true : (existing?.emailAlerts ?? true),
       lastSentDate: existing?.lastSentDate ?? null,
+      ...(existing?.lastSentThrough ? { lastSentThrough: existing.lastSentThrough } : {}),
       ...(existing
         ? provenance({
             origin: existing.origin,
@@ -443,6 +465,7 @@ export interface AccountSettings {
   emailAlerts?: boolean;
   clusters?: boolean;
   weeklyDigest?: boolean;
+  congressFeed?: boolean;
 }
 
 /** Changes the email settings of an existing record; null when there is none. */
@@ -464,6 +487,7 @@ export async function updateAccountSettings(
         emailAlerts: settings.emailAlerts ?? existing.emailAlerts,
         clusters: settings.clusters ?? existing.clusters,
         weeklyDigest: settings.weeklyDigest ?? existing.weeklyDigest,
+        congressFeed: settings.congressFeed ?? existing.congressFeed ?? false,
       },
     now
   );
@@ -484,7 +508,9 @@ export async function markDigestSent(
   secret: string,
   email: string,
   dateIso: string,
-  now = new Date()
+  now = new Date(),
+  /** The newest pipeline stamp the digest was matched against (`digestWatermark`). */
+  through: string | null = null
 ): Promise<void> {
   if (!DATE_RE.test(dateIso)) throw new Error("Invalid YYYY-MM-DD date");
   const norm = normalizeEmail(email);
@@ -499,6 +525,7 @@ export async function markDigestSent(
     const next: StoredSubscription = {
       ...stored,
       lastSentDate: dateIso,
+      ...(through && ISO_RE.test(through) ? { lastSentThrough: through } : {}),
       updatedAt: now.toISOString(),
     };
     if ((await backend.write(pathname, JSON.stringify(next), current.etag)) === "ok") return;
@@ -510,7 +537,12 @@ export function receivesDigest(sub: StoredSubscription): boolean {
   return (
     sub.verified &&
     sub.emailAlerts &&
-    (sub.members.length > 0 || sub.tickers.length > 0 || sub.insiders.length > 0 || sub.clusters || sub.weeklyDigest)
+    (sub.members.length > 0 ||
+      sub.tickers.length > 0 ||
+      sub.insiders.length > 0 ||
+      sub.clusters ||
+      sub.weeklyDigest ||
+      Boolean(sub.congressFeed))
   );
 }
 

@@ -76,21 +76,24 @@ const SECTIONS: LegalSection[] = [
         </p>
         <p>
           <strong>&ldquo;Email me&rdquo; on a page.</strong> The box on a member&apos;s, stock&apos;s or
-          insider&apos;s page asks only for your address. We email it a link to confirm, which works for an
-          hour. Opening it creates your account (or signs you in to it) with that follow, and switches the daily
-          digest on, even if you had unsubscribed before, since that is what you asked for. Nothing about the
-          address is stored, and nothing more is sent, unless the link is opened. The confirmation page lasts only
-          a moment, so our server counts its two steps (the link opened, the follow confirmed) in the page-view
-          counts above itself: with the kind of page (member, stock or insider) and whether the account is new,
-          plus the browser and approximate location a page view records, and never your address.
+          insider&apos;s page, and the one on the front page, asks only for your address. We email it a link to
+          confirm, which works for an hour. Opening it creates your account (or signs you in to it) with what that
+          box offered (a page&apos;s box follows that member, stock or insider; the front page&apos;s switches on
+          every new congressional filing and the cluster alerts), and switches the daily digest on, even if you
+          had unsubscribed before, since that is what you asked for. Nothing about the address is stored, and
+          nothing more is sent, unless the link is opened. The confirmation page lasts only a moment, so our
+          server counts its two steps (the link opened, the follow confirmed) in the page-view counts above
+          itself: with the kind of box (member, stock, insider or the front page&apos;s) and whether the account
+          is new, plus the browser and approximate location a page view records, and never your address.
         </p>
         <p>For an account we store, in private storage that is not publicly accessible:</p>
         <ul>
           <li>your email address (the account is keyed by a one-way hash of it);</li>
           <li>the members, tickers and insiders you follow;</li>
           <li>
-            your email settings: whether you get the daily digest, cluster alerts and the weekly roundup, and
-            the date of the last digest we sent;
+            your email settings: whether you get the daily digest, every new congressional filing, cluster
+            alerts and the weekly roundup, and the date of the last digest we sent (with the newest record in the
+            data it covered, so the next one starts there);
           </li>
           <li>when the account was created and last changed;</li>
           <li>

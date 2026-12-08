@@ -1,8 +1,11 @@
 /**
- * Which disclosures belong to a span of days: one definition for the email
- * digest (`lib/email-digest.ts`, "since the last digest") and the weekly
- * recap (`/weekly`, one ISO week), so the page and the email cannot
- * disagree about what became public when.
+ * Which disclosures belong to a span of days: one definition for the weekly
+ * recap (`/weekly`, one ISO week) and for the email digest's first send
+ * (`lib/email-digest.ts`), so the page and the email cannot disagree about
+ * what became public when. After its first send the digest goes by the
+ * pipeline's own clock instead (what it found after the last digest's data,
+ * `lastSentThrough`): filings reach the index days after the date on them,
+ * and a window on that date missed those indexed after a digest went out.
  *
  * - A trade, congressional or Form 4, belongs to the day its filing is
  *   dated, not its trade date: a late filing carries an old trade, and it

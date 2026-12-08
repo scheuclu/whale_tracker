@@ -38,6 +38,7 @@ export async function POST(req: NextRequest) {
     emailAlerts: flag("emailAlerts"),
     clusters: flag("clusters"),
     weeklyDigest: flag("weeklyDigest"),
+    congressFeed: flag("congressFeed"),
   });
   if (!sub) return clearSession(json({ error: "Signed out." }, 401), req);
   return json({ account: accountJson(sub) });
