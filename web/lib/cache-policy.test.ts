@@ -55,6 +55,13 @@ test("the signed-in dashboard and the admin page are never held on the CDN", () 
   assert.ok(matches("/administration"));
 });
 
+test("the contact form's page is never held on the CDN either", () => {
+  // A no-JavaScript submission is a POST to /contact answered with one
+  // sender's result; no response from that URL may carry the CDN header.
+  for (const p of ["/contact", "/contact/"]) assert.ok(!matches(p), p);
+  assert.ok(matches("/contacts"));
+});
+
 test("API routes, Next assets, files and metadata images keep their own policy", () => {
   for (const p of [
     "/api/export.csv",

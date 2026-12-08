@@ -46,6 +46,11 @@ export const PAGE_CDN_CACHE_CONTROL = `public, s-maxage=${PAGE_CDN_SECONDS}, sta
  *   `private, no-store`;
  * - `/admin` — the operator's account list, read from the same cookie, and
  *   every reader's address on it: the same rule, for a worse leak;
+ * - `/contact` — reads no session, but a browser without JavaScript posts
+ *   the form to this URL and the page that comes back carries one sender's
+ *   result (their typed values, echoed). A POST is not cached, yet the
+ *   header would still ride on that response; it keeps `private, no-store`
+ *   so nothing can ever hold it;
  * - files and metadata images (`/icon.svg`, `/opengraph-image`, `…/robots.txt`)
  *   — prerendered, and already cached far longer than a page.
  *
@@ -54,7 +59,7 @@ export const PAGE_CDN_CACHE_CONTROL = `public, s-maxage=${PAGE_CDN_SECONDS}, sta
  * the whole string is also a plain regex, which is how the tests check it.
  */
 export const PAGE_SOURCE =
-  "/((?!api/|_next/|(?:account|admin)(?:/|$))(?!(?:.*/)?(?:opengraph-image|twitter-image|apple-icon|icon)(?:[-./]|$))(?!.*\\.(?:svg|png|jpe?g|gif|webp|ico|txt|xml|json|md|webmanifest|csv)$).*)";
+  "/((?!api/|_next/|(?:account|admin|contact)(?:/|$))(?!(?:.*/)?(?:opengraph-image|twitter-image|apple-icon|icon)(?:[-./]|$))(?!.*\\.(?:svg|png|jpe?g|gif|webp|ico|txt|xml|json|md|webmanifest|csv)$).*)";
 
 /**
  * Share cards (every `opengraph-image`). They read the database, so Next
