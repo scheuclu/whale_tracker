@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Image from "next/image";
 import { Bell, Mail, Star, Users } from "lucide-react";
 import { getFilingSpan } from "@/lib/entities";
 import { getInsiderTotals, getInsiderTrades, type InsiderTradeRow } from "@/lib/insider-queries";
@@ -23,7 +22,7 @@ import { SignalsAndConvergence } from "./signals";
 import { AlertsCta } from "./account-client";
 import { Quiet } from "./page-header";
 import { ChevronRight } from "lucide-react";
-import heroImage from "./home-hero.png";
+import { HeroArt } from "./hero-art";
 
 /**
  * The landing page, built around the one thing the site measures that
@@ -107,37 +106,52 @@ export default async function HomePage() {
 /* ------------------------------------------------------------------ hero */
 
 /**
- * The hook: what the site tells you that others do not, the top of the live
- * ranking with both clocks, and one next step.
+ * The hook: what the site tells you that others do not, the art that
+ * catches the eye beside it, one next step, and the top of the live ranking
+ * right under them.
+ *
+ * From `lg` the words and the art share one row (words left, art right),
+ * so the glimpse starts high enough to be seen on a 1280×900 screen
+ * without scrolling. Below `lg` they stack, the art first: on a phone it is
+ * what catches the eye, and the words follow above the fold. The DOM keeps
+ * the words first, so the h1 still leads for a screen reader. The art sits
+ * outside every reveal wrapper: first-load content is never held at
+ * opacity 0 (CLAUDE.md, the page-in fade).
  */
 function Hero({ updatedAt }: { updatedAt: string | null }) {
   return (
-    <section className="pt-2 text-center sm:pt-8">
-      <div className="apple-headline-reveal">
-        <p className="inline-flex items-center gap-2 rounded-full bg-fill/85 px-3 py-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-          <span className="size-1.5 rounded-full bg-ok motion-safe:animate-pulse" aria-hidden />
-          Updated <LiveRelativeTime iso={updatedAt} initial={relativeTime(updatedAt)} />
-        </p>
-        <h1 className="mx-auto mt-5 max-w-[20ch] text-balance text-[38px] font-bold leading-[1.05] tracking-[-0.035em] text-foreground sm:text-[60px] lg:text-[64px]">
-          <span className="block">{HOOK_HEADLINE[0]}</span>{" "}
-          <span className="block text-muted-foreground">{HOOK_HEADLINE[1]}</span>
-        </h1>
-        <p className="mx-auto mt-5 max-w-[38rem] text-pretty text-[17px] leading-relaxed text-ink-2 sm:text-[20px]">
-          {HOOK_SUBLINE}
-        </p>
-        <div className="mt-7 flex justify-center">
-          <TrackedLink
-            href="/rankings"
-            event={HOOK_EVENT}
-            props={{ target: "rankings", from: "hero" }}
-            className={`${BUTTON_PRIMARY} h-11 px-6 text-[15px]`}
-          >
-            See the full ranking
-            <ChevronRight aria-hidden className="-mr-1 size-4" strokeWidth={2.25} />
-          </TrackedLink>
+    <section className="pt-1 sm:pt-2">
+      <div className="grid items-center gap-5 sm:gap-7 lg:grid-cols-[minmax(0,1fr)_28rem] lg:gap-10">
+        <div className="apple-headline-reveal text-center lg:text-left">
+          <p className="inline-flex items-center gap-2 rounded-full bg-fill/85 px-3 py-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+            <span className="size-1.5 rounded-full bg-ok motion-safe:animate-pulse" aria-hidden />
+            Updated <LiveRelativeTime iso={updatedAt} initial={relativeTime(updatedAt)} />
+          </p>
+          <h1 className="mx-auto mt-4 max-w-[20ch] text-balance text-[38px] font-bold leading-[1.05] tracking-[-0.035em] text-foreground sm:mt-5 sm:text-[56px] lg:mx-0 lg:max-w-none lg:text-[46px] xl:text-[50px]">
+            <span className="block">{HOOK_HEADLINE[0]}</span>{" "}
+            <span className="block text-muted-foreground">{HOOK_HEADLINE[1]}</span>
+          </h1>
+          <p className="mx-auto mt-4 max-w-[36rem] text-pretty text-[17px] leading-relaxed text-ink-2 sm:mt-5 sm:text-[19px] lg:mx-0">
+            {HOOK_SUBLINE}
+          </p>
+          <div className="mt-6 flex justify-center sm:mt-7 lg:justify-start">
+            <TrackedLink
+              href="/rankings"
+              event={HOOK_EVENT}
+              props={{ target: "rankings", from: "hero" }}
+              className={`${BUTTON_PRIMARY} h-11 px-6 text-[15px]`}
+            >
+              See the full ranking
+              <ChevronRight aria-hidden className="-mr-1 size-4" strokeWidth={2.25} />
+            </TrackedLink>
+          </div>
         </div>
+        {/* The slot widths here are HeroArt's `sizes`: keep them in step. */}
+        <figure className="order-first mx-auto w-full max-w-[18rem] sm:max-w-[26rem] lg:order-none lg:max-w-none">
+          <HeroArt className="h-auto w-full" />
+        </figure>
       </div>
-      <div className="mt-10 sm:mt-14">
+      <div className="mt-9 sm:mt-12">
         <TrackGlimpse />
       </div>
     </section>
@@ -147,8 +161,8 @@ function Hero({ updatedAt }: { updatedAt: string | null }) {
 /* --------------------------------------------------------------- as filed */
 
 /**
- * The rest of the site, introduced once: the owner's art, what the data
- * holds (counts only), and the newest filings from both sources.
+ * The rest of the site, introduced once: what the data holds (counts only)
+ * and the newest filings from both sources.
  */
 function AsFiled({
   trades,
@@ -170,46 +184,33 @@ function AsFiled({
 
   return (
     <div className="space-y-10 sm:space-y-12">
-      <section className="apple-headline-reveal grid items-center gap-8 md:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] md:gap-12">
-        <figure className="mx-auto w-full max-w-[18rem] md:max-w-none">
-          {/* A cut-out on a transparent ground, so it sits on the page in light and dark mode alike. */}
-          <Image
-            src={heroImage}
-            alt="Satirical illustration: Nancy Pelosi drawn as a fat cat with cat ears and paws, in a pinstripe suit with a cigar, sitting in a pile of cash, gold coins and stock certificates, holding up a phone whose chart reads “Insider gains”."
-            sizes="(min-width: 768px) 22rem, 18rem"
-            placeholder="blur"
-            className="h-auto w-full"
-          />
-        </figure>
-        <div className="text-center md:text-left">
-          <h2 className="text-balance text-[30px] font-bold leading-[1.08] tracking-[-0.03em] text-foreground sm:text-[40px]">
-            Every trade, as filed.
-          </h2>
-          <p className="mt-3 max-w-[36rem] text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px] md:max-w-none">
-            Every stock trade members of Congress disclose under the STOCK Act, and every large open-market trade
-            company insiders file with the SEC. Amounts stay the ranges filed; searchable, and in your inbox when it
-            matters.
-          </p>
-          {figures.length ? (
-            <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4 md:grid-cols-2 lg:grid-cols-4">
-              {figures.map((f) => (
-                <div key={f.label}>
-                  <dt className="sr-only">{f.label}</dt>
-                  <dd>
-                    <span className="tabular block text-[26px] font-semibold tracking-[-0.02em] text-foreground sm:text-[30px]">
-                      {f.value}
-                    </span>
-                    <span className="text-[13px] text-muted-foreground">{f.label}</span>
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3 md:justify-start">
-            <a href="/feed" className={`${BUTTON} h-10 px-5 text-[14px]`}>
-              Browse the live feed
-            </a>
-          </div>
+      <section className="apple-headline-reveal text-center">
+        <h2 className="text-balance text-[30px] font-bold leading-[1.08] tracking-[-0.03em] text-foreground sm:text-[40px]">
+          Every trade, as filed.
+        </h2>
+        <p className="mx-auto mt-3 max-w-[40rem] text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
+          Every stock trade members of Congress disclose under the STOCK Act, and every large open-market trade company
+          insiders file with the SEC. Amounts stay the ranges filed; searchable, and in your inbox when it matters.
+        </p>
+        {figures.length ? (
+          <dl className="mx-auto mt-7 grid max-w-[52rem] grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-4">
+            {figures.map((f) => (
+              <div key={f.label}>
+                <dt className="sr-only">{f.label}</dt>
+                <dd>
+                  <span className="tabular block text-[26px] font-semibold tracking-[-0.02em] text-foreground sm:text-[30px]">
+                    {f.value}
+                  </span>
+                  <span className="text-[13px] text-muted-foreground">{f.label}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        <div className="mt-7 flex justify-center">
+          <a href="/feed" className={`${BUTTON} h-10 px-5 text-[14px]`}>
+            Browse the live feed
+          </a>
         </div>
       </section>
       <TwoSources />

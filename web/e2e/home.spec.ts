@@ -17,13 +17,16 @@ test("the landing page leads with the track record and one next step", async ({ 
   // Its words follow the track-record rules: a stock's move, never anyone's profit.
   const words = (await glimpse.innerText()).toLowerCase();
   for (const banned of ["best trader", "returns", "alpha"]) expect(words, banned).not.toContain(banned);
-  // The rest of the site is still one click away: alerts, the feed, the art.
+  // The art is the hero's eye-catcher: once, above the fold, eager, and through the optimizer (never the source PNG).
+  const art = page.getByRole("img", { name: /^Satirical illustration/ });
+  await expect(art).toHaveCount(1);
+  await expect(art).toBeInViewport();
+  await expect(art).toHaveAttribute("loading", "eager");
+  await expect(art).toHaveAttribute("src", /^\/_next\/image\?/);
+  await expect.poll(() => art.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  // The rest of the site is still one click away: alerts and the feed.
   await expect(page.getByRole("link", { name: "Get free alerts" }).first()).toHaveAttribute("href", "/signin?next=%2Faccount");
   await expect(page.getByRole("link", { name: "Browse the live feed" })).toHaveAttribute("href", "/feed");
-  const art = page.getByRole("img", { name: /^Satirical illustration/ });
-  await art.scrollIntoViewIfNeeded();
-  await expect(art).toBeVisible();
-  await expect.poll(() => art.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
   // Both sources, side by side and apart.
   await expect(page.getByRole("heading", { name: "Congress", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Corporate insiders", exact: true })).toBeVisible();
