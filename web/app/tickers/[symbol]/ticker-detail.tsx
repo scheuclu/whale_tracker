@@ -1,6 +1,7 @@
 import { getTickerMembers, getTransactions, type TickerMemberRow, type TickerRow, type TransactionRow } from "@/lib/queries";
 import { getInsiderTrades, getIssuerInsiders, type InsiderTradeRow, type IssuerInsiderRow, type IssuerRow } from "@/lib/insider-queries";
 import { ASSET_TYPE_LABEL, insiderHref, memberHref, memberLabel, range, shortDate, tickerHref, usd } from "@/lib/format";
+import { MISTYPED_PRICE_FOOTNOTE } from "@/lib/methodology";
 import { Card, SectionTitle, VolumeRange } from "../../charts";
 import { ExportLink } from "../../feed-controls";
 import { PLAIN_BODY_ROW, PLAIN_HEAD_ROW } from "../../sortable-table";
@@ -286,7 +287,7 @@ export async function StockDetail({
               className="mb-3 pl-1"
               lead="Values are shares × the price as filed; a filer may report a weighted average."
             >
-              <p>A row whose as-filed value is implausible is shown as filed and counted in no total.</p>
+              <p>{MISTYPED_PRICE_FOOTNOTE}</p>
             </Disclosure>
             <InsiderTradeList trades={insiderTrades} showIssuer={false} />
           </section>

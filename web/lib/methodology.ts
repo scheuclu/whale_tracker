@@ -152,13 +152,19 @@ export const QUOTING_RULES: QuotingRule[] = [
     id: "insider-values",
     title: "Insider values are shares × reported price",
     short:
-      "Form 4 values are shares × the price as filed (possibly a weighted average); an unpriced row has value null, never 0.",
+      "Form 4 values are shares × the price as filed (possibly a weighted average); an unpriced row has value null, never 0, " +
+      "and a row whose price as filed looks mistyped has value null and is counted in no total.",
     body:
       "Form 4 filers report shares and a price, so an insider value is exact arithmetic but computed: shares × " +
       "the reported price. Filers may report a weighted-average price over several executions; the real price " +
-      "range is then only in the footnotes. A row with no price has a value of null (unknown, not zero), and a " +
-      "row whose as-filed value is implausible is shown but excluded from totals. Say \"shares × reported " +
-      "price\", never \"disclosed range\".",
+      "range is then only in the footnotes. A row with no price has a value of null (unknown, not zero). A row " +
+      "whose price as filed looks mistyped (`implausible`) is shown as filed with that note and counted in no " +
+      "total, cluster or alert threshold: a value beyond belief on its own or against the issuer's other " +
+      "filings (typically the aggregate consideration typed into the price cell), or a price the filing's own " +
+      "rows for the same security and direction contradict by more than 20× (a decimal slip). Which of two " +
+      "contradicting rows is wrong is decided only by a yardstick (the stock's closes around the trade date, " +
+      "the issuer's other filings, a majority of the filing's rows); with none, neither is counted. Say " +
+      "\"shares × reported price\", never \"disclosed range\".",
   },
   {
     id: "never-combine",
@@ -214,6 +220,16 @@ export const QUOTING_RULES: QuotingRule[] = [
 
 /** The rule texts as `meta.caveats` carries them. */
 export const CAVEATS: string[] = QUOTING_RULES.map((r) => r.short);
+
+/**
+ * The note beside a Form 4 row flagged `implausible` ("insider-values"
+ * above), on every page that lists one. The Telegram message says the same
+ * (`telegram.MISTYPED_NOTE`).
+ */
+export const MISTYPED_PRICE_NOTE = "price as filed looks mistyped; value not counted";
+/** The same rule as one sentence, for the notes under insider lists. */
+export const MISTYPED_PRICE_FOOTNOTE =
+  "A row whose price as filed looks mistyped (beyond belief, or contradicted by its own filing's other rows) is shown as filed and counted in no total.";
 
 /** How the data is kept current. */
 export const UPDATE_CADENCE = [
@@ -350,7 +366,19 @@ export const DATA_DICTIONARY: FieldGroup[] = [
       {
         name: "value_usd",
         type: "number|null",
-        description: "shares × reported price. Null when the row has no price or its as-filed value is implausible: unknown, never 0.",
+        description:
+          "shares × reported price. Null when the row has no price or its price as filed looks mistyped (`implausible`): unknown, never 0.",
+      },
+      {
+        name: "implausible",
+        type: "boolean",
+        description:
+          "The price as filed looks mistyped: the value is beyond belief, or the filing's own rows for the same security and direction contradict the price by more than 20×. Shown as filed, counted in no total.",
+      },
+      {
+        name: "counted_in_totals",
+        type: "boolean",
+        description: "Whether value_usd enters the API's and the site's totals: false for an unpriced or implausible row.",
       },
       { name: "value_basis", type: "string", description: "Always \"shares × reported price\": computed, not a disclosed range." },
       { name: "late", type: "boolean|null", description: "Filed after the two-business-day Form 4 deadline (federal holidays excluded)." },
