@@ -6,7 +6,7 @@ a run always exhausts the feed; continuity is proven by an entry at or below
 the cursor, exactly as in production.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -387,3 +387,124 @@ def test_backfill_never_queues_a_notification(conn):
     insiders.backfill_range(conn, _alert_config(), date(2026, 9, 11), date(2026, 9, 11),
                             client=sec.client)
     assert conn.execute("SELECT status FROM insider_filings").fetchone()["status"] == "backfilled"
+
+
+# --- history from before the live feed ----------------------------------------
+
+HISTORY_TODAY = date(2026, 12, 1)
+AFLAC_ACC = "0001104659-26-107065"  # a Form 4 row in form.20260911.idx
+
+
+def _live_feed_starts(conn, filed: str = "20260914") -> None:
+    """The live record begins: one feed-sourced filing on Monday 2026-09-14."""
+    header, xml = form4.parse_submission(submission(APPLE_ACCESSION, APPLE_XML, filed=filed))
+    ref = edgar.FilingRef(accession=APPLE_ACCESSION, form_type="4", cik="0000320193",
+                          filed_date=f"{filed[:4]}-{filed[4:6]}-{filed[6:]}")
+    insiders.store_filing(conn, header, form4.parse_form4(xml), ref, "feed", "backfilled")
+    conn.commit()
+
+
+def _history_edgar() -> Edgar:
+    return (Edgar().index(date(2026, 9, 11), (FIXTURES / "form.20260911.idx").read_text())
+            .submission(AFLAC_ACC, submission(AFLAC_ACC, APPLE_XML, filed="20260911",
+                                              issuer=("0000004977", "AFLAC INC"))))
+
+
+def _index_days(sec: Edgar) -> list[str]:
+    return [u for u in sec.requests if "daily-index" in u]
+
+
+def test_history_walks_back_from_the_live_feeds_first_day(conn):
+    _live_feed_starts(conn)
+    sec = _history_edgar()
+    # Rules exist and a year-long age gate would call the filing recent: the
+    # feed would queue it, the history must not.
+    config = _alert_config(max_age=365)
+    assert insiders.ingest_status(config, "2026-09-11", HISTORY_TODAY) == "parsed"
+
+    result = insiders.load_history(conn, config, date(2026, 9, 10), client=sec.client,
+                                   today=HISTORY_TODAY, max_db_bytes=None)
+
+    assert result.done and result.aborted is None and result.stored == 1
+    # Newest first, weekends skipped, the feed's own first day walked too
+    # (a first feed read reaches only part of its oldest day).
+    assert _index_days(sec) == [edgar.daily_index_url(date(2026, 9, d)) for d in (14, 11, 10)]
+    row = conn.execute("SELECT status, source FROM insider_filings WHERE accession = ?",
+                       (AFLAC_ACC,)).fetchone()
+    assert tuple(row) == ("backfilled", "index")
+    assert db.get_state(conn, insiders.STATE_HISTORY_FROM) == "2026-09-10"
+    # The feed's cursor, its gap and the gap repair's progress are not the history's.
+    for key in (insiders.STATE_CURSOR, insiders.STATE_GAP, insiders.STATE_BACKFILL_THROUGH):
+        assert db.get_state(conn, key) is None
+
+
+def test_history_continues_below_what_it_loaded_and_skips_a_reached_target(conn):
+    _live_feed_starts(conn)
+    sec = _history_edgar()
+    kwargs = dict(client=sec.client, today=HISTORY_TODAY, max_db_bytes=None)
+    insiders.load_history(conn, _config(), date(2026, 9, 11), **kwargs)
+    assert db.get_state(conn, insiders.STATE_HISTORY_FROM) == "2026-09-11"
+
+    sec.requests.clear()
+    again = insiders.load_history(conn, _config(), date(2026, 9, 11), **kwargs)
+    assert again.done and sec.requests == []
+
+    deeper = insiders.load_history(conn, _config(), date(2026, 9, 9), **kwargs)
+    assert _index_days(sec) == [edgar.daily_index_url(date(2026, 9, 10)),
+                                edgar.daily_index_url(date(2026, 9, 9))]
+    assert deeper.done and deeper.loaded_from == date(2026, 9, 9)
+
+
+def test_history_stopped_inside_a_day_keeps_only_whole_days(conn, caplog):
+    _live_feed_starts(conn)
+    sec = _history_edgar()
+    # Out of time as soon as Friday's index has been read: Monday (no index)
+    # and the weekend are whole, Friday is not.
+    over = lambda: 1000.0 if any("form.20260911" in u for u in sec.requests) else 0.0  # noqa: E731
+    result = insiders.load_history(conn, _config(), date(2026, 9, 10), client=sec.client,
+                                   today=HISTORY_TODAY, max_db_bytes=None,
+                                   budget_seconds=500, clock=over)
+    assert result.aborted == "budget" and not result.done
+    assert db.get_state(conn, insiders.STATE_HISTORY_FROM) == "2026-09-12"
+    assert "run again with --from 2026-09-10" in caplog.text
+
+    # The next run starts with Friday again.
+    sec.requests.clear()
+    insiders.load_history(conn, _config(), date(2026, 9, 10), client=sec.client,
+                          today=HISTORY_TODAY, max_db_bytes=None)
+    assert _index_days(sec)[0] == edgar.daily_index_url(date(2026, 9, 11))
+
+
+def test_history_stops_at_the_database_size_ceiling(conn):
+    _live_feed_starts(conn)
+    sec = _history_edgar()
+    result = insiders.load_history(conn, _config(), date(2026, 9, 10), client=sec.client,
+                                   today=HISTORY_TODAY, max_db_bytes=1)
+    assert result.aborted.startswith("size ceiling") and sec.requests == []
+    assert db.get_state(conn, insiders.STATE_HISTORY_FROM) is None
+
+
+def test_history_refuses_a_target_inside_the_live_record(conn):
+    _live_feed_starts(conn)
+    sec = Edgar()
+    with pytest.raises(insiders.HistoryRefused):
+        insiders.load_history(conn, _config(), date(2026, 9, 15), client=sec.client,
+                              today=HISTORY_TODAY)
+    assert sec.requests == []
+
+
+def test_history_stays_out_of_every_cluster_window(conn):
+    from whale.config import _parse_rule
+
+    # No live record yet: the newest day is before the cluster window that
+    # ends today, less the two days EDGAR takes to close a daily index.
+    config = _config()
+    today = date(2026, 12, 1)
+    assert insiders.history_newest_day(conn, config, today) == today - timedelta(days=32)
+    # A cluster rule looking further back pushes it further.
+    config.insiders.alerts = [_parse_rule({"name": "Slow buyers", "kind": "cluster",
+                                           "direction": "buy", "window_days": 45}, 0)]
+    assert insiders.history_newest_day(conn, config, today) == date(2026, 10, 15)
+    # A recent live record wins only when it is the earlier bound.
+    _live_feed_starts(conn, filed="20261125")
+    assert insiders.history_newest_day(conn, config, today) == date(2026, 10, 15)

@@ -379,8 +379,14 @@ separate `insider_*` tables — never mixed into the congressional data.
   narrows to what is left and continues next run. Filings recovered this way
   pass through the same age gate as the feed, so a gap older than
   `max_filing_age_days` is history and never an alert. The same walk is
-  available by hand as `python -m whale backfill-insiders --from … --to …`,
-  which also loads history.
+  available by hand as `python -m whale backfill-insiders --from … --to …`.
+- **History from before the live feed** (which began 2026-09-10) is loaded by
+  the `insider-history` workflow, or `python -m whale backfill-insiders
+  --history --from YYYY-MM-DD`: newest day first, back from the feed's first
+  day, resumable (run it again with the same `--from`), always stored as
+  history, and stopped before the database file passes `--max-db-mb`
+  (default 65) — the file is committed on every run and GitHub refuses files
+  over 100 MB.
 - **Late means past two business days**, federal holidays excluded, measured
   from the trade (or deemed execution) date to the filing date. The filer's own
   "late" box is kept separately, as filed.

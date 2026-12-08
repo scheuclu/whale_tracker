@@ -297,6 +297,26 @@ parser stays faithful to the PDF and the UI flags the row rather than
   written oldest → newest, so an aborted run loses nothing and re-fetches
   nothing. Do not "fix" a stuck run by resetting the cursor — run
   `backfill-insiders` for the range instead.
+- **History from before the live feed** (first feed day 2026-09-10) is
+  `insiders.load_history`: `backfill-insiders --history --from D`, or the
+  dispatch-only `insider-history.yml` (45 minutes a run, same concurrency
+  group as the poll, dispatch again with the same day to continue). It walks
+  **newest day first** from the feed's first day, so what is loaded is one
+  unbroken span ending where the live record begins (no hole for monthly
+  figures, and `MIN(filing_date)` is the track record's true history start);
+  its progress is `edgar_history_from`, never `edgar_backfill_through`, which
+  the gap repair writes. Everything it stores is `backfilled` whatever its
+  date, and it never walks inside a cluster window
+  (`history_newest_day`), so none of it can be announced.
+- **Size is the binding limit on history.** The database is committed on every
+  poll run; GitHub refuses a push containing a file over 100 MB, and the
+  dashboard's contents-API read serves at most 100 MB. Past that, every run's
+  commit fails *after* its Telegram messages went out, so the next run
+  re-sends them. A kept filing costs ~2.6 KB (footnote text is half of it),
+  a month of history 5–9 MB (Oct / Nov 2026 measured), and the file grew from
+  23 MB to 37 MB between 2026-11-01 and 2026-12-07 on its own. `load_history`
+  stops before a day once the file reaches `--max-db-mb` (default 65): raise
+  it only together with a plan for the growth.
 - The feed caps at 2000 entries (~2 business days); the daily `form.idx` is the
   gap-free source. SEC allows 10 req/s and requires a contact e-mail in the
   User-Agent (`EDGAR_USER_AGENT`); undeclared clients get an HTML refusal page,
@@ -452,8 +472,12 @@ parser stays faithful to the PDF and the UI flags the row rather than
   population-free). Insider rows are excluded only for no ticker or dates as
   filed (`stats.insider_track_row_exclusion`). Never rows in the
   congressional tables, never one ranking. Manual fill:
-  `whale track-record --insiders`. The stored Form 4 history starts
-  2026-09-10, so ranks appear only once 90-trading-day horizons mature.
+  `whale track-record --insiders`. The live Form 4 record starts 2026-09-10;
+  ranks at the default 90-day horizon need decisions older than ~130
+  calendar days, so until they mature they come only from history loaded by
+  `insider-history.yml` (see *SEC Form 4*). After a load, the poll runs'
+  track step fetches a series for every insider ticker again (~2,100, 0.5 s
+  each, 240 s a run) before the new decisions are scored.
 
 ## Public X posts (`x`, `xpost.py`)
 
