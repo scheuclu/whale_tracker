@@ -53,6 +53,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import logging
 import re
 import secrets
@@ -900,6 +901,115 @@ def sync(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
         result.posted += 1
         log.info("x: posted alert %s as %s", alert["id"], post_id)
     return result
+
+
+# --- the weekly index post ----------------------------------------------------
+
+# sync_state key: the Monday (ISO) of the last week whose Congress vs S&P 500
+# post went out (or that X refused: sending it again would be refused again,
+# and billed). The post is not an alert, so it is not in `alerts`/`x_posts`.
+INDEX_STATE = "x_index_week"
+# The post as last sent or attempted, JSON: {week, status, post_id, text, at}.
+INDEX_LAST = "x_index_last"
+# A week whose Sunday is further back than this is old news.
+INDEX_MAX_AGE_DAYS = 8
+
+
+def _pct(fraction: float) -> str:
+    """0.0213 -> `+2.1%`, a minus sign, never `-0.0%`."""
+    v = round(fraction * 100, 1)
+    if v == 0:
+        return "0.0%"
+    return f"{'+' if v > 0 else '−'}{abs(v):.1f}%"
+
+
+def latest_index_week(conn: sqlite3.Connection) -> date | None:
+    """The Monday of the latest week the Congress line covers through its Friday."""
+    row = conn.execute("SELECT through FROM basket_model WHERE id = 1").fetchone()
+    if row is None:
+        return None
+    through = date.fromisoformat(row["through"])
+    monday = through - timedelta(days=through.weekday())
+    if through < monday + timedelta(days=4):
+        monday -= timedelta(days=7)  # this week is not over on the line yet
+    return monday
+
+
+def index_week_due(conn: sqlite3.Connection, now: datetime) -> date | None:
+    """The latest covered week, if it has not been posted and is not old news."""
+    monday = latest_index_week(conn)
+    if monday is None:
+        return None
+    if monday + timedelta(days=6) < now.date() - timedelta(days=INDEX_MAX_AGE_DAYS):
+        return None
+    if db.get_state(conn, INDEX_STATE) == monday.isoformat():
+        return None
+    return monday
+
+
+def compose_index(conn: sqlite3.Connection, config: Config, monday: date) -> str | None:
+    """The week's post: how the indexes of the stocks members bought and sold,
+    and SPY, moved over the week's sessions (trade clock), with the line's
+    caveat in words and a link to the page. None without a complete week."""
+    from . import basket
+
+    w = basket.week_moves(conn, monday)
+    base = config.dashboard_url
+    if w is None or not w.complete or not base:
+        return None
+    first, last = date.fromisoformat(w.first), date.fromisoformat(w.last)
+    caveat = ("Equal-weight indexes, by trade date"
+              + ("; recent weeks still being filed" if w.provisional else "")
+              + ". Not a portfolio.")
+    url = f"{base.rstrip('/')}/rankings?view=index&{UTM}"
+    lines = [f"📊 Congress vs S&P 500, {_span(first, last, last.year)}",
+             f"Stocks members bought: {_pct(w.bought)}",
+             f"Stocks they sold: {_pct(w.sold)}",
+             f"S&P 500: {_pct(w.spy)}"]
+    since = (f"Since {_day(w.start_date)}: bought {_pct(w.bought_since)}, sold {_pct(w.sold_since)}, "
+             f"S&P 500 {_pct(w.spy_since)}.")
+    for extra in ([since, caveat], [caveat]):
+        text = "\n".join(lines + extra + [url])
+        if weighted_length(text) <= MAX_WEIGHT:
+            return text
+    return None
+
+
+def sync_index(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
+               send=send_post, now: datetime | None = None) -> str:
+    """Post the week's Congress vs S&P 500 once (`x.weekly_index`). Returns
+    what happened, for the log. A dry run composes and records nothing; a
+    failed send is tried again next run; a refused one is not."""
+    now = now or datetime.now(timezone.utc)
+    monday = index_week_due(conn, now)
+    if monday is None:
+        return "nothing due"
+    text = compose_index(conn, config, monday)
+    if text is None:
+        return f"week of {monday} not ready"
+    if dry_run:
+        print("\n" + "─" * 60 + "\n[X weekly index] " + text)
+        return f"previewed week of {monday}"
+    creds = Credentials.from_config(config)
+    if creds is None:
+        return "X credentials not set"
+    record = {"week": monday.isoformat(), "text": text, "at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    try:
+        post_id = send(creds, text)
+    except XError as exc:
+        record.update(status="rejected" if exc.rejected else "failed", error=str(exc)[:300])
+        db.set_state(conn, INDEX_LAST, json.dumps(record))
+        if exc.rejected:
+            db.set_state(conn, INDEX_STATE, monday.isoformat())
+        conn.commit()
+        log.warning("x: weekly index for %s not posted: %s", monday, exc)
+        return f"week of {monday} {record['status']}: {exc}"
+    record.update(status="posted", post_id=post_id)
+    db.set_state(conn, INDEX_STATE, monday.isoformat())
+    db.set_state(conn, INDEX_LAST, json.dumps(record))
+    conn.commit()
+    log.info("x: posted the weekly index for %s as %s", monday, post_id)
+    return f"posted week of {monday}"
 
 
 def preview(conn: sqlite3.Connection, config: Config, limit: int) -> list[tuple[int, str, str]]:

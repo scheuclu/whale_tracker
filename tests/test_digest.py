@@ -593,3 +593,14 @@ def test_a_non_mapping_block_is_refused():
 def test_load_config_reads_the_block(tmp_path):
     (tmp_path / "config.yaml").write_text("telegram:\n  digest: true\n")
     assert load_config(tmp_path / "config.yaml", tmp_path / "db").telegram.digest is True
+
+
+def test_the_digest_carries_the_week_on_the_congress_index(conn):
+    from tests.test_basket import index_fixture
+
+    assert "Congress vs S&amp;P 500" not in digest.format_digest(digest.build(conn, _config(), today=date(2026, 12, 14)))
+    index_fixture(conn)
+    msg = digest.format_digest(digest.build(conn, _config(), today=date(2026, 12, 14)))
+    assert ("Congress vs S&amp;P 500, Dec 7–11: stocks bought −0.5% · sold +2.0% · S&amp;P 500 +2.0% "
+            "<i>(trade-date lines still being filed)</i>") in msg
+

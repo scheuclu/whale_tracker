@@ -586,6 +586,13 @@ parser stays faithful to the PDF and the UI flags the row rather than
   (`web/app/rankings/index-chart.tsx`) follows the data-viz rules: bought
   blue, sold orange, SPY mid grey dashed, every line named and its value
   printed.
+- **A week on the line** (`basket.week_moves`, mirrored by `weekMoves` in
+  `web/lib/basket.ts`, both tested on the same figures): the trade-clock
+  lines' last stored level in the week against the last one before it,
+  minus one. Quoted by the weekly X post, the Telegram digest and the
+  weekly recap page (`web/app/weekly/index-week.tsx`, "from the start to
+  that week's end", not to today). Congress only. The reader email is a
+  daily digest of follows and carries no index line.
 - Audit `check_basket`: per population, INFO the line's span and levels;
   WARN `basket_stale` / `insider_basket_stale` only when a published line is
   more than 5 trading days behind.
@@ -663,6 +670,16 @@ parser stays faithful to the PDF and the UI flags the row rather than
   its own `filing` message) and the rest, replays included, are skipped. A
   cluster names its members only when the message named exactly those it
   counted (a member below the floor is named but not counted).
+- **The weekly index post** (`xpost.sync_index`, `x.weekly_index`): one post a
+  week with how the Congress vs S&P 500 lines moved over the week's sessions
+  (trade clock), the since-start figures when they fit, the caveat in words
+  ("equal-weight indexes, by trade date; recent weeks still being filed. Not
+  a portfolio.") and a link to `/rankings?view=index`. Due once the line
+  reaches the week's Friday; recorded in `sync_state.x_index_week` (it is not
+  an alert, so not in `alerts`/`x_posts`), so never twice; a week whose
+  Sunday is more than `INDEX_MAX_AGE_DAYS` (8) back is never posted; a
+  refused post is not retried, a failed one is; skipped when the run's alert
+  posts stopped on 401/402/429. `whale x-post --preview N` shows it.
 - Bounded: alerts older than `x.max_age_hours` (24) are never posted, which
   also stops the first enabled run replaying history; at most
   `x.max_per_run` (5) per run; a 401/402/429 stops the step for the run

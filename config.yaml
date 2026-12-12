@@ -133,6 +133,12 @@ x:
   # all of them would make the account a Form 4 feed with a Congress tracker
   # attached. The rest stay on the dashboard. 0 posts none.
   max_insider_filings_per_day: 4
+  # One post a week with Congress vs S&P 500: how the indexes of the stocks
+  # members bought and sold moved over the week's sessions against SPY, by
+  # trade date, linking /rankings?view=index (#157). Posted once the line
+  # reaches the week's Friday, once per week; a week more than about eight
+  # days old is never posted. ~$0.20 a week.
+  weekly_index: true
 
 telegram:
   # The bot token and chat id are secrets and stay in the environment; this

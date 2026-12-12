@@ -377,6 +377,14 @@ def main(argv: list[str] | None = None) -> int:
                 for alert_id, kind, text in xpost.preview(conn, config, args.preview):
                     print(f"\n── alert {alert_id} ({kind}) · {xpost.weighted_length(text)}/280")
                     print(text)
+                # The weekly index post for the latest week the line covers,
+                # posted or not.
+                monday = xpost.latest_index_week(conn)
+                if monday is not None:
+                    text = xpost.compose_index(conn, config, monday)
+                    if text:
+                        print(f"\n── weekly index, week of {monday} · {xpost.weighted_length(text)}/280")
+                        print(text)
                 return 0
             if not config.x.enabled and not args.dry_run:
                 print("x.enabled is false in config.yaml; nothing posted (use --dry-run or --preview)")
