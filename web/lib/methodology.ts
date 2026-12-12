@@ -211,6 +211,27 @@ export const QUOTING_RULES: QuotingRule[] = [
       "company under plans and windows it sets.",
   },
   {
+    id: "congress-index",
+    title: "Congress vs S&P 500 is an index of stocks, not a portfolio",
+    short:
+      "The Congress vs S&P 500 lines are equal-weight indexes of the stocks members bought and of the stocks they sold, each held 90 trading days, beside SPY: the stocks' move, never a member's portfolio, return or profit.",
+    body:
+      "The index (`/rankings?view=index`) is built by a rule, not from anyone's account. Every track-record decision " +
+      "(one member, ticker, direction and filing) enters a basket at one close and leaves 90 trading days later; a " +
+      "basket's daily move is the plain average of its stocks' close-to-close moves, so every decision counts once and " +
+      "no bracket or dollar amount enters it. There are two baskets, the stocks members bought and the stocks they sold " +
+      "(the stocks themselves, not a short: a sold line under SPY means those stocks fell behind afterwards), on two " +
+      "clocks: from the trade date (the member's own timing, known only in hindsight) and from the first close after " +
+      "the filing (the earliest anyone else could have acted). Each line and SPY start at 100 on the first day every " +
+      "basket holds 20 stocks. It is not a portfolio: a filing does not say what a member already held, how much they " +
+      "bought or when they sold, and dividends are ignored on both sides. The trade-date lines are revised as filings " +
+      "arrive, so their last 45 days are provisional; the disclosure lines are not revised. The exclusions are the track " +
+      "record's, plus two that protect a plain average from bad prices: a stock must close at $1 or more on the day it " +
+      "enters, and a one-day move of more than fivefold either way is read as a fault in the price series and skipped. Say \"an equal-weight index of the stocks members of Congress bought moved N% over the period, against " +
+      "M% for SPY\", never \"Congress returned\", \"Congress's portfolio\" or \"Congress beat the market by\". It " +
+      "is not advice and not evidence of wrongdoing.",
+  },
+  {
     id: "not-advice",
     title: "Not investment advice",
     short: "Public disclosures shown for information; not investment advice and not evidence of wrongdoing.",

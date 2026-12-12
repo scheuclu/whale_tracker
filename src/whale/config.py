@@ -438,6 +438,33 @@ def _parse_track_record(raw) -> TrackRecordSettings:
     )
 
 
+BASKET_KEYS = frozenset({"enabled", "budget_seconds"})
+
+
+@dataclass
+class BasketSettings:
+    """Congress vs S&P 500 (basket.py): the index of the stocks members
+    bought and sold. See config.yaml."""
+
+    enabled: bool = True
+    # Seconds one poll run may spend fetching price series; 0 = no limit.
+    budget_seconds: float = 60
+
+
+def _parse_basket(raw) -> BasketSettings:
+    raw = raw or {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"basket must be a mapping, not {raw!r}")
+    unknown = set(raw) - BASKET_KEYS
+    if unknown:
+        raise ConfigError(f"basket has unknown key(s) {sorted(unknown)}; "
+                          f"allowed: {sorted(BASKET_KEYS)}")
+    return BasketSettings(
+        enabled=_flag(raw.get("enabled", True), "basket.enabled"),
+        budget_seconds=_seconds(raw.get("budget_seconds", 60), "basket.budget_seconds"),
+    )
+
+
 # What a watchlist entry may say. Same contract as the insider rules: an
 # unrecognised key is a typo, and a typo here would silently watch nobody.
 WATCH_KEYS = frozenset({"name", "bioguide_id", "every_trade"})
@@ -660,6 +687,7 @@ class Config:
     telegram: TelegramSettings = field(default_factory=TelegramSettings)
     prices: PricesSettings = field(default_factory=PricesSettings)
     track_record: TrackRecordSettings = field(default_factory=TrackRecordSettings)
+    basket: BasketSettings = field(default_factory=BasketSettings)
     x: XSettings = field(default_factory=XSettings)
     senate_enabled: bool = True
     # Scanned-PDF transcription; see config.yaml for the measured accuracy
@@ -787,6 +815,7 @@ def load_config(config_file: Path = DEFAULT_CONFIG_FILE,
         telegram=_parse_telegram(raw.get("telegram")),
         prices=prices,
         track_record=_parse_track_record(raw.get("track_record")),
+        basket=_parse_basket(raw.get("basket")),
         x=_parse_x(raw.get("x")),
         senate_enabled=bool((raw.get("senate") or {}).get("enabled", True)),
         vision_enabled=bool((raw.get("vision") or {}).get("enabled", False)),

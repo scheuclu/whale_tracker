@@ -45,6 +45,8 @@ def run(config: Config, dry_run: bool = False) -> None:
         _classify_issuers(conn, config)
         _sync_track_record(conn, config, dry_run=dry_run,
                            deadline=tally.started_clock + TRACK_RUN_SOFT_LIMIT_S)
+        _sync_basket(conn, config, dry_run=dry_run,
+                     deadline=tally.started_clock + TRACK_RUN_SOFT_LIMIT_S)
         tally.outcome = "ok"
     except Exception as exc:
         tally.outcome = "failed"
@@ -197,6 +199,29 @@ def _sync_track_record(conn: sqlite3.Connection, config: Config, dry_run: bool =
                 log.exception("could not record the track-record failure")
             continue
         log.info("track record (%s): %s", population.name, result.summary())
+
+
+def _sync_basket(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
+                 deadline: float | None = None) -> None:
+    """Best-effort and after the track record, whose decisions it reads: the
+    Congress vs S&P 500 baskets (basket.py), under their own budget and the
+    run's shared deadline. Never raises; skipped on a dry run."""
+    if dry_run:
+        return
+    from . import basket
+
+    try:
+        result = basket.sync(conn, config, deadline=deadline)
+    except Exception as exc:
+        log.exception("basket failed unexpectedly")
+        try:
+            conn.rollback()
+            db.set_state(conn, basket.STATE_STATUS, f"error: {exc}"[:300])
+            conn.commit()
+        except Exception:
+            log.exception("could not record the basket failure")
+        return
+    log.info("basket: %s", result.summary())
 
 
 # --- sync -------------------------------------------------------------------
