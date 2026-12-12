@@ -895,51 +895,60 @@ TRACK_OVERDUE_BUSINESS_DAYS = 30 + PRICE_STALE_DAYS + 3
 
 
 def check_basket(conn, today: date | None = None) -> list[Finding]:
-    """Congress vs S&P 500: what the line stands on, and whether it keeps up.
+    """Congress vs S&P 500 and Insiders vs S&P 500: what each line stands on,
+    and whether it keeps up.
 
-    INFO: the published line's span, the decisions in the baskets and the
-    step's status. WARN `basket_stale` only when a line exists and its last
-    session is more than PRICE_STALE_DAYS trading days old: the step failing
-    or always out of budget. A first fill still under way (members, no line
-    yet) is INFO, and a database with no measured decision says nothing.
+    Per population, INFO: the published line's span, the decisions in the
+    baskets and the step's status. WARN `basket_stale` (`insider_basket_stale`)
+    only when a line exists and its last session is more than
+    PRICE_STALE_DAYS trading days old: the step failing or always out of
+    budget. A fill still under way (members, no line yet) is INFO, and a
+    population with no measured decision says nothing.
     """
+    from .basket import POPULATIONS
     from .db import get_state
     from .stats import business_days_between
 
-    members = _rows(conn, "SELECT COUNT(*) AS n, SUM(through > t0) AS started, "
-                          "SUM(stale) AS stale FROM basket_members")[0]
-    if not members["n"]:
-        return []
     today = today or date.today()
-    status = get_state(conn, "basket_status") or "never run"
-    model = _rows(conn, "SELECT * FROM basket_model")
-    evidence = [f"step status: {status}",
-                f"basket members: {members['n']} ({members['started'] or 0} started, "
-                f"{members['stale'] or 0} waiting to be subtracted)"]
-    if not model:
-        return [Finding(
-            INFO, "basket_coverage", "Congress vs S&P 500: the first fill is still under way",
-            "The line is published only once every decision has been added through the last "
-            "session; `whale basket` finishes the fill by hand.", evidence)]
-    m = model[0]
-    evidence.append(f"line: {m['start_date']} to {m['through']}, hold {m['hold_sessions']} "
-                    f"sessions, floor {m['min_constituents']} constituents")
-    last = _rows(conn, "SELECT * FROM basket_levels ORDER BY date DESC LIMIT 1")[0]
-    findings = [Finding(
-        INFO, "basket_coverage",
-        f"Congress vs S&P 500 runs {m['start_date']} to {m['through']}: bought "
-        f"{last['bought_trade']:.1f}, sold {last['sold_trade']:.1f}, SPY {last['spy']:.1f} "
-        f"(trade clock, 100 at the start)",
-        "An equal-weight index of the stocks in members' track-record decisions, never a "
-        "portfolio: no bracket enters it.", evidence)]
-    behind = business_days_between(date.fromisoformat(m["through"]), today)
-    if behind > PRICE_STALE_DAYS:
+    findings: list[Finding] = []
+    for pop in POPULATIONS:
+        code = pop.prefix + "basket"
+        members = _rows(conn, "SELECT COUNT(*) AS n, SUM(through > t0) AS started, "
+                              f"SUM(stale) AS stale FROM {pop.members}")[0]
+        if not members["n"]:
+            continue
+        status = get_state(conn, pop.state_status) or "never run"
+        model = _rows(conn, f"SELECT * FROM {pop.model}")
+        evidence = [f"step status: {status}",
+                    f"basket members: {members['n']} ({members['started'] or 0} started, "
+                    f"{members['stale'] or 0} waiting to be subtracted)"]
+        if not model:
+            findings.append(Finding(
+                INFO, f"{code}_coverage", f"{pop.label}: no line yet, the fill is under way",
+                "A line starts at the first session every basket holds 20 stocks and is "
+                "published through the last session every stock has been read to; "
+                "`whale basket` finishes the fill by hand.", evidence))
+            continue
+        m = model[0]
+        evidence.append(f"line: {m['start_date']} to {m['through']}, hold {m['hold_sessions']} "
+                        f"sessions, floor {m['min_constituents']} constituents")
+        last = _rows(conn, f"SELECT * FROM {pop.levels} ORDER BY date DESC LIMIT 1")[0]
         findings.append(Finding(
-            WARN, "basket_stale",
-            f"Congress vs S&P 500 stops at {m['through']}, {behind} trading days ago",
-            "The line is rebuilt only when no decision is owed a session: the price source "
-            "refusing (`sync_state.basket_status`), a budget too small for the day's tickers, or "
-            "the step not running. `whale basket` catches it up by hand.", evidence))
+            INFO, f"{code}_coverage",
+            f"{pop.label} runs {m['start_date']} to {m['through']}: bought "
+            f"{last['bought_trade']:.1f}, sold {last['sold_trade']:.1f}, SPY {last['spy']:.1f} "
+            f"(trade clock, 100 at the start)",
+            "An equal-weight index of the stocks in the track-record decisions, never a "
+            "portfolio: no bracket or value enters it.", evidence))
+        behind = business_days_between(date.fromisoformat(m["through"]), today)
+        if behind > PRICE_STALE_DAYS:
+            findings.append(Finding(
+                WARN, f"{code}_stale",
+                f"{pop.label} stops at {m['through']}, {behind} trading days ago",
+                "The line runs through the last session every stock has been read to: the "
+                f"price source refusing (`sync_state.{pop.state_status}`), a budget too small "
+                "for the day's tickers, or the step not running. `whale basket` catches it "
+                "up by hand.", evidence))
     return findings
 
 

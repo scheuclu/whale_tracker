@@ -510,7 +510,7 @@ parser stays faithful to the PDF and the UI flags the row rather than
   track step fetches a series for every insider ticker again (~2,100, 0.5 s
   each, 240 s a run) before the new decisions are scored.
 
-## Congress vs S&P 500 (`/rankings?view=index`, `basket_*` tables)
+## Congress vs S&P 500 (`/rankings?view=index`, `basket_*` tables) and Insiders vs S&P 500
 
 - The user asked for "a congress vs sp500 chart, an actual value-go-up chart
   tracking members" (2026-12-12). Decided: **an index of stocks built by a
@@ -547,24 +547,55 @@ parser stays faithful to the PDF and the UI flags the row rather than
   how far each (decision, clock) has been added, so a run fetches only
   tickers with a decision still inside its hold, once per session. A
   decision that disappears or changes is **subtracted** from a fresh fetch
-  of its series, then re-added in its new shape. `basket_levels` (the
-  published line) and `basket_model` are rebuilt **only when nothing is left
-  to add**, so the line never shows a half-updated day; a ticker with no
-  series today is asked again after the next session and does not hold the
-  line back.
-- Runs after the track record in `pipeline.run` (`_sync_basket`), never
-  raises, under `basket.budget_seconds` (60) and the run's soft deadline.
-  The first fill is ~1,200 requests spread over a day of runs;
-  `whale basket` does it by hand, `--rebuild` starts over after a rule
-  change (the hold, the floor, the inclusion).
+  of its series, then re-added in its new shape before the line is drawn.
+- **Twenty tickers a request** (`PriceClient.fetch_many`, Yahoo's spark
+  endpoint, same User-Agent, pacing and refusal handling). The poll job runs
+  only three or four times a day (GitHub drops most scheduled runs) and the
+  insiders keep ~2,200 tickers inside their hold, so one request per ticker
+  never kept up; the first fill of both populations is ~145 requests (83 s,
+  2026-12-12). Spark's closes are the chart endpoint's (1,903 compared, no
+  difference) but it skips a session now and then (ACN 2024-04-30): a
+  series is advanced only to its last close, the next move spans a gap, and
+  a series more than `TRACK_SERIES_END_GRACE` sessions short is treated as
+  ended (delisted, acquired). Against a one-request-per-ticker fill the
+  Congress line differed by at most 0.09 index points.
+- **Published through the last session every constituent has been read
+  to** (`basket.published_through`): never a half-updated day, and when the
+  budget runs out the line trails by a session rather than standing still.
+  A member still owed the latest close (a fund's NAV not out yet) holds the
+  line there; a ticker with no series this session does not. The line
+  **never moves backwards**: a late filing that reopens an earlier session
+  keeps the published line until that stock is read.
+- **Insiders vs S&P 500** (`/rankings?view=insider-index`, schema 21,
+  `insider_basket_*`): the same rule over `insider_track_decisions`, its own
+  tables, its own page reached by the index page's "Whose trades" switch
+  (the nav marks "vs S&P 500" for both), card, endpoint
+  (`/api/v1/insider-index`) and chat tool (`get_insider_index`). Never one
+  line or one total with Congress. Provisional for a week, not 45 days
+  (`BASKET_INSIDER_PROVISIONAL_DAYS`: Form 4 is due in two business days).
+  Its history starts with the stored Form 4s (September 2026).
+- Runs after the track record in `pipeline.run` (`_sync_basket`), both
+  populations in one step sharing requests (Congress's first, subtractions
+  before anything), never raises, under `basket.budget_seconds` (60) and the
+  run's soft deadline. `whale basket` does it by hand (`--only congress|
+  insiders`), `--rebuild` starts over after a rule change (the hold, the
+  floor, the inclusion).
 - **Derived once in Python, read by SQL**: `web/lib/basket-queries.ts` reads
   the two tables and computes no level; the web guards on the tables and on
   the line existing ("being computed"). The chart
   (`web/app/rankings/index-chart.tsx`) follows the data-viz rules: bought
   blue, sold orange, SPY mid grey dashed, every line named and its value
   printed.
-- Audit `check_basket`: INFO the line's span and levels; WARN `basket_stale`
-  only when a published line is more than 5 trading days behind.
+- **A week on the line** (`basket.week_moves`, mirrored by `weekMoves` in
+  `web/lib/basket.ts`, both tested on the same figures): the trade-clock
+  lines' last stored level in the week against the last one before it,
+  minus one. Quoted by the weekly X post, the Telegram digest and the
+  weekly recap page (`web/app/weekly/index-week.tsx`, "from the start to
+  that week's end", not to today). Congress only. The reader email is a
+  daily digest of follows and carries no index line.
+- Audit `check_basket`: per population, INFO the line's span and levels;
+  WARN `basket_stale` / `insider_basket_stale` only when a published line is
+  more than 5 trading days behind.
 - **Surfaces** (decided in #157): the page opens on the trade clock; a
   home-page tile (`web/app/home-index.tsx`, shown only once the line
   exists); `/api/v1/congress-index` (`series=daily|monthly|none`, built by
@@ -639,6 +670,16 @@ parser stays faithful to the PDF and the UI flags the row rather than
   its own `filing` message) and the rest, replays included, are skipped. A
   cluster names its members only when the message named exactly those it
   counted (a member below the floor is named but not counted).
+- **The weekly index post** (`xpost.sync_index`, `x.weekly_index`): one post a
+  week with how the Congress vs S&P 500 lines moved over the week's sessions
+  (trade clock), the since-start figures when they fit, the caveat in words
+  ("equal-weight indexes, by trade date; recent weeks still being filed. Not
+  a portfolio.") and a link to `/rankings?view=index`. Due once the line
+  reaches the week's Friday; recorded in `sync_state.x_index_week` (it is not
+  an alert, so not in `alerts`/`x_posts`), so never twice; a week whose
+  Sunday is more than `INDEX_MAX_AGE_DAYS` (8) back is never posted; a
+  refused post is not retried, a failed one is; skipped when the run's alert
+  posts stopped on 401/402/429. `whale x-post --preview N` shows it.
 - Bounded: alerts older than `x.max_age_hours` (24) are never posted, which
   also stops the first enabled run replaying history; at most
   `x.max_per_run` (5) per run; a 401/402/429 stops the step for the run

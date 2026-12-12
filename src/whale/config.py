@@ -544,7 +544,8 @@ def _parse_watch(raw: dict, index: int) -> WatchedMember:
 # What the `telegram:` block may say. Same contract as the rules and the
 # watchlist: an unknown key is a typo, and `digest: true` under a misspelt
 # key would read as configured while sending nothing.
-X_KEYS = frozenset({"enabled", "max_age_hours", "max_per_run", "max_insider_filings_per_day"})
+X_KEYS = frozenset({"enabled", "max_age_hours", "max_per_run", "max_insider_filings_per_day",
+                    "weekly_index"})
 
 
 @dataclass
@@ -564,6 +565,9 @@ class XSettings:
     # alert log, and an account that posts every one of them reads as a
     # Form 4 firehose rather than a Congress tracker. 0 posts none.
     max_insider_filings_per_day: int = 4
+    # One post a week with the Congress vs S&P 500 index (xpost.sync_index).
+    # Off unless asked for, like everything here.
+    weekly_index: bool = False
 
 
 def _parse_x(raw) -> XSettings:
@@ -596,8 +600,11 @@ def _parse_x(raw) -> XSettings:
         raise ConfigError(f"x.max_insider_filings_per_day must be a whole number, not {raw_cap!r}") from None
     if insider_cap < 0:
         raise ConfigError(f"x.max_insider_filings_per_day is {insider_cap}; 0 posts none, it cannot be negative")
+    weekly = raw.get("weekly_index", False)
+    if not isinstance(weekly, bool):
+        raise ConfigError(f"x.weekly_index must be true or false, not {weekly!r}")
     return XSettings(enabled=enabled, max_age_hours=age, max_per_run=per_run,
-                     max_insider_filings_per_day=insider_cap)
+                     max_insider_filings_per_day=insider_cap, weekly_index=weekly)
 
 
 TELEGRAM_KEYS = frozenset({"digest", "public_channel", "public_max_age_hours", "public_max_per_run"})

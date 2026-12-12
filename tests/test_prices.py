@@ -142,6 +142,69 @@ def test_yahoo_429_is_throttled_and_404_is_an_empty_series():
         client.fetch("SPY", date(2026, 9, 1), date(2026, 10, 16))
 
 
+# --- many symbols at once (spark) --------------------------------------------------
+
+
+def _spark_entry(days_closes):
+    """A spark entry: timestamps at 09:30 New York on each day, and closes."""
+    stamps = [int(datetime.fromisoformat(f"{d}T09:30:00").replace(tzinfo=prices.EASTERN).timestamp())
+              for d, _ in days_closes]
+    return {"timestamp": stamps, "close": [c for _, c in days_closes]}
+
+
+def test_spark_reads_twenty_symbols_a_request_and_dates_each_session_in_new_york():
+    seen = []
+    closes = [("2026-10-14", 10.0), ("2026-10-15", None), ("2026-10-16", 11.0)]
+
+    def handler(request):
+        syms = request.url.params["symbols"].split(",")
+        seen.append((syms, request.url.params["range"]))
+        return httpx.Response(200, json={s: _spark_entry(closes) for s in syms if s != "GONE"})
+
+    slept = []
+    client = _client(handler, slept=slept)
+    tickers = [f"T{i}" for i in range(25)] + ["BRK.B", "GONE", "BAD,ONE"]
+    out = client.fetch_many(tickers, date(2026, 10, 1), date(2026, 10, 16))
+    assert [len(s) for s, _ in seen] == [20, 7]                      # the comma never reaches a list
+    assert {r for _, r in seen} == {"1mo"}
+    assert "BRK-B" in seen[1][0]
+    assert out["BRK.B"] == [prices.Bar("2026-10-14", 10.0), prices.Bar("2026-10-16", 11.0)]
+    assert out["GONE"] == [] and out["BAD,ONE"] == []
+    assert len(out) == len(tickers)
+    assert slept == [pytest.approx(prices.MIN_INTERVAL_S)]           # paced like every request
+    # Only dates inside the window come back.
+    assert client.fetch_many(["T1"], date(2026, 10, 15), date(2026, 10, 16))["T1"] == [
+        prices.Bar("2026-10-16", 11.0)]
+
+
+def test_spark_ranges_reach_back_to_the_start_and_stop_at_five_years():
+    today = date(2026, 12, 12)
+    assert prices.spark_range(date(2026, 11, 20), today) == "1mo"
+    assert prices.spark_range(date(2026, 9, 1), today) == "6mo"
+    assert prices.spark_range(date(2025, 12, 1), today) == "2y"
+    assert prices.spark_range(date(2023, 10, 21), today) == "5y"
+    assert prices.spark_range(date(2020, 1, 1), today) is None
+
+    def handler(request):
+        assert "/chart/" in request.url.path                          # past 5y: one chart request each
+        return httpx.Response(200, json=json.loads((FIXTURES / "yahoo_chart_spy.json").read_text()))
+
+    out = _client(handler).fetch_many(["SPY"], date(2020, 1, 1), today)
+    assert out["SPY"]
+
+
+def test_spark_404_is_no_data_and_429_is_a_throttle():
+    def handler(request):
+        if "ZZZZ" in request.url.params["symbols"]:
+            return httpx.Response(404, json={"spark": {"result": None, "error": {"code": "Not Found"}}})
+        return httpx.Response(429, text="Too Many Requests")
+
+    client = _client(handler)
+    assert client.fetch_many(["ZZZZ"], date(2026, 10, 1), date(2026, 10, 16)) == {"ZZZZ": []}
+    with pytest.raises(prices.PricesThrottled):
+        client.fetch_many(["SPY"], date(2026, 10, 1), date(2026, 10, 16))
+
+
 def test_stooq_client_maps_the_symbol_and_reads_a_404_as_a_wall():
     seen = []
 

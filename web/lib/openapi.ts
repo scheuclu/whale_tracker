@@ -376,6 +376,57 @@ export function openApiDocument(origin: string): Schema {
           },
         },
       },
+      "/api/v1/insider-index": {
+        get: {
+          operationId: "getInsiderIndex",
+          tags: ["insiders"],
+          summary: "Insiders vs S&P 500: the stocks Form 4 filers bought and sold, as an index against SPY",
+          description:
+            "The congressional index's rule over corporate insiders' Form 4 decisions (one Form 4's buys or sells of one stock by its primary reporting owner), never combined with it: each held 90 trading days, bought and sold apart, " +
+            "from the trade date and from the first close after the filing, beside SPY; every line is 100 at `rule.start_date`. " +
+            "The stocks' move — never a portfolio, a return or a profit, and no dollar amount enters it. Trade-date lines after " +
+            "`rule.provisional_after` can still change as late filings arrive. `available` is false while the pipeline has not computed it yet.",
+          parameters: queryParams(PARAMS.insider_index),
+          responses: {
+            "200": okResponse("Insiders vs S&P 500", {
+              type: "object",
+              properties: {
+                dataset: { type: "string", const: "insiders" },
+                available: { type: "boolean" },
+                benchmark: { type: "string", const: "SPY" },
+                measure: { type: "string" },
+                rule: {
+                  type: "object",
+                  description: "hold_trading_days, min_stocks_held_to_start, min_entry_close_usd, start_date, through, provisional_after, provisional_note.",
+                },
+                decisions: { type: "object", description: "bought_entered, sold_entered, left_out_under_entry_floor." },
+                latest: {
+                  type: "object",
+                  description:
+                    "date; sp500 {level, move_pct}; bought and sold, each with after_trade and after_disclosure {level, move_pct, vs_sp500_pts, stocks_held}.",
+                },
+                series_sampling: { type: "string", enum: ["daily", "monthly", "none"] },
+                series: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      date: { type: "string" },
+                      sp500: { type: "number" },
+                      bought_after_trade: { type: "number" },
+                      sold_after_trade: { type: "number" },
+                      bought_after_disclosure: { type: "number" },
+                      sold_after_disclosure: { type: "number" },
+                      provisional: { type: "boolean" },
+                    },
+                  },
+                },
+              },
+            }, { page: { type: "string" } }),
+            ...ERRORS,
+          },
+        },
+      },
       "/api/v1/feed.md": {
         get: {
           operationId: "getFeedMarkdown",

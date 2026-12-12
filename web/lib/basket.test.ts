@@ -118,3 +118,73 @@ test("the endpoint answers in either state, and refuses an unknown sampling", as
   const bad = await buildCongressIndex("https://x.test", new URLSearchParams({ series: "hourly" }));
   assert.equal(bad.status, 400);
 });
+
+test("the insider index is the same body under its own name, never Congress's", async () => {
+  const { basketIndexJson, buildInsiderIndex } = await import("./api-v1.ts");
+  const { getBasket } = await import("./basket-queries.ts");
+  assert.deepEqual(basketIndexJson({ available: false }, "daily", "insiders"), { dataset: "insiders", available: false });
+  const days = [DAY("2026-09-15", 100), DAY("2026-10-01", 97)];
+  const model = {
+    hold_sessions: 90,
+    min_constituents: 20,
+    start_date: "2026-09-15",
+    through: "2026-10-01",
+    provisional_after: "2026-09-24",
+    decisions_bought: 10,
+    decisions_sold: 30,
+    min_entry_close: 1,
+    decisions_under_floor: 2,
+  };
+  const body = basketIndexJson({ available: true, model, days }, "daily", "insiders");
+  assert.ok(body.available);
+  assert.equal(body.dataset, "insiders");
+  assert.match(body.measure, /never combine it with the congressional index/);
+  assert.match(body.rule.provisional_note, /two business days/);
+  const res = await buildInsiderIndex("https://x.test", new URLSearchParams({ series: "none" }));
+  assert.equal(res.status, 200);
+  const data = (res.body as { data: { dataset: string; available: boolean }; meta: { page: string } });
+  assert.equal(data.data.dataset, "insiders");
+  assert.equal(data.data.available, (await getBasket("insiders")).available);
+  assert.equal(data.meta.page, "https://x.test/rankings?view=insider-index");
+});
+
+// The same figures as WEEK_LEVELS in tests/test_basket.py: the weekly recap
+// page and the Python surfaces (the X post, the digest) must read a week alike.
+const WEEK = [
+  { date: "2026-12-04", spy: 101.0, bought: 102.0, sold: 99.0 },
+  { date: "2026-12-07", spy: 102.0, bought: 101.0, sold: 100.0 },
+  { date: "2026-12-11", spy: 103.02, bought: 101.49, sold: 100.98 },
+].map((r) => ({
+  date: r.date,
+  spy: r.spy,
+  bought_trade: r.bought,
+  sold_trade: r.sold,
+  bought_disclosure: r.bought,
+  sold_disclosure: r.sold,
+  n_bought_trade: 30,
+  n_sold_trade: 30,
+  n_bought_disclosure: 30,
+  n_sold_disclosure: 30,
+}));
+
+test("a week is its last session against the one before it, as the Python surfaces read it", async () => {
+  const { weekMoves, changeText } = await import("./basket.ts");
+  const model = {
+    hold_sessions: 90,
+    min_constituents: 20,
+    start_date: "2026-01-14",
+    through: "2026-12-11",
+    provisional_after: "2026-10-27",
+    decisions_bought: 100,
+    decisions_sold: 100,
+    min_entry_close: 1,
+    decisions_under_floor: 0,
+  };
+  const w = weekMoves(WEEK, model, "2026-12-07")!;
+  assert.deepEqual([w.first, w.last, w.complete, w.provisional], ["2026-12-07", "2026-12-11", true, true]);
+  assert.deepEqual([changeText(w.bought), changeText(w.sold), changeText(w.spy)], ["−0.5%", "+2.0%", "+2.0%"]);
+  assert.equal(weekMoves(WEEK, model, "2026-11-30"), null); // no session before it
+  assert.equal(weekMoves(WEEK, model, "2026-12-14"), null); // nothing in it yet
+  assert.equal(weekMoves(WEEK.slice(0, 2), { ...model, through: "2026-12-09" }, "2026-12-07")!.complete, false);
+  assert.equal(changeText(-0.0004), "0.0%");
+});

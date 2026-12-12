@@ -8,7 +8,7 @@ import { ACTIVE_PATH, ActiveView } from "./active-view";
 import { LATE_PATH, LateView } from "./late-view";
 import { TRENDS_PATH, TrendsView } from "./trends-view";
 import { INSIDER_TRACK_PATH, InsiderTrackView } from "./insider-track-view";
-import { INDEX_PATH, IndexView } from "./index-view";
+import { INDEX_PATH, INSIDER_INDEX_PATH, IndexView } from "./index-view";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +18,8 @@ export const dynamic = "force-dynamic";
  *
  *   /rankings                track record (the default; `?h=30|180` is a view of it)
  *   /rankings?view=index     Congress vs S&P 500: an index of the stocks members bought and sold
+ *   /rankings?view=insider-index  Insiders vs S&P 500: the same for Form 4 filers (its own
+ *                            index, reached from the index's own switch; the nav marks "vs S&P 500")
  *   /rankings?view=insiders  the corporate insiders' track record (its own ranking)
  *   /rankings?view=active    most active
  *   /rankings?view=late      late filers
@@ -28,7 +30,7 @@ export const dynamic = "force-dynamic";
  */
 
 type Params = { view?: string; h?: string; w?: string; t?: string };
-type View = "track" | "index" | "insiders" | "active" | "late" | "trends";
+type View = "track" | "index" | "insider-index" | "insiders" | "active" | "late" | "trends";
 
 const VIEWS: { key: View; label: string; href: string }[] = [
   { key: "track", label: "Track record", href: TRACK_PATH },
@@ -40,11 +42,21 @@ const VIEWS: { key: View; label: string; href: string }[] = [
 ];
 
 function parseView(raw: string | undefined): View {
+  if (raw === "insider-index") return raw;
   return VIEWS.some((v) => v.key === raw) ? (raw as View) : "track";
 }
 
 export async function generateMetadata({ searchParams }: { searchParams: Promise<Params> }): Promise<Metadata> {
   const view = parseView((await searchParams).view);
+  if (view === "insider-index") {
+    return pageMetadata({
+      title: "Insiders vs S&P 500: the stocks corporate insiders bought and sold",
+      description:
+        "An equal-weight index of the stocks corporate insiders bought in their own companies, and of the ones they sold, against the S&P 500, from SEC Form 4 filings. The stocks' move, not anyone's portfolio; never combined with Congress; not advice.",
+      path: INSIDER_INDEX_PATH,
+      card: pageCard("/cards/insider-index", "Insiders vs S&P 500: an index of the stocks corporate insiders bought and of the ones they sold, against the S&P 500"),
+    });
+  }
   if (view === "index") {
     return pageMetadata({
       title: "Congress vs S&P 500: the stocks members bought and sold",
@@ -106,15 +118,15 @@ export default async function RankingsPage({ searchParams }: { searchParams: Pro
     <nav aria-label="Rankings" className="scrollbar-none -m-1 max-w-full overflow-x-auto p-1">
       <Segmented
         label="Ranking"
-        items={VIEWS.map((v) => ({ key: v.key, label: v.label, href: v.href, active: v.key === view }))}
+        items={VIEWS.map((v) => ({ key: v.key, label: v.label, href: v.href, active: v.key === (view === "insider-index" ? "index" : view) }))}
       />
     </nav>
   );
   // Keyed so switching views remounts instead of morphing one view's DOM into another's.
   return (
     <Fragment key={view === "track" || view === "insiders" ? `${view}:${horizon}` : view}>
-      {view === "index" ? (
-        <IndexView nav={nav} />
+      {view === "index" || view === "insider-index" ? (
+        <IndexView nav={nav} population={view === "index" ? "congress" : "insiders"} />
       ) : view === "insiders" ? (
         <InsiderTrackView horizon={horizon} nav={nav} />
       ) : view === "active" ? (

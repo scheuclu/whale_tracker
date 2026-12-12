@@ -31,6 +31,7 @@ import {
   buildTrackRecord,
   buildTrades,
   buildCongressIndex,
+  buildInsiderIndex,
 } from "./api-v1";
 import { insiderIssuerHref, memberHref, tickerHref } from "./format";
 import { searchInsiderIssuers } from "./insider-queries";
@@ -415,6 +416,20 @@ export function dataTools(rows: Pick<ToolContext, "defaultRows" | "maxRows">): D
         const unknown = Object.keys(args ?? {});
         if (unknown.length) return argError(unknown.map((k) => `unknown argument: ${k}`));
         return fromApi(await buildCongressIndex(ctx.origin, new URLSearchParams({ series: "monthly" })), []);
+      },
+    },
+    {
+      name: "get_insider_index",
+      description:
+        "Insiders vs S&P 500: the same index for SEC Form 4 filers, the stocks corporate insiders bought and sold in their own " +
+        "companies, each held 90 trading days, beside SPY, with monthly points. A separate dataset: never combine it with " +
+        "get_congress_index. The stocks' move, never an insider's portfolio, return or profit.",
+      parameters: { type: "object", properties: {} },
+      label: () => "Reading the Insiders vs S&P 500 index",
+      async run(args, ctx) {
+        const unknown = Object.keys(args ?? {});
+        if (unknown.length) return argError(unknown.map((k) => `unknown argument: ${k}`));
+        return fromApi(await buildInsiderIndex(ctx.origin, new URLSearchParams({ series: "monthly" })), []);
       },
     },
     {

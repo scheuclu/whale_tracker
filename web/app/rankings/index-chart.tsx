@@ -39,7 +39,7 @@ const LAYOUTS: Layout[] = [
 ];
 
 const CLOCKS: { key: BasketClock; label: string; note: string }[] = [
-  { key: "trade", label: "From the trade date", note: "each stock enters on the day the member traded it" },
+  { key: "trade", label: "From the trade date", note: "each stock enters on the day it was traded" },
   { key: "disclosure", label: "From the disclosure", note: "each stock enters the day after the trade was made public" },
 ];
 
@@ -58,7 +58,16 @@ const INK: Record<Line["key"], string> = {
   spy: "text-ink-2",
 };
 
-export function IndexChart({ days, model }: { days: BasketDay[]; model: BasketModel }) {
+export function IndexChart({
+  days,
+  model,
+  who = "members of Congress",
+}: {
+  days: BasketDay[];
+  model: BasketModel;
+  /** Whose stocks, for the accessible description ("members of Congress", "corporate insiders"). */
+  who?: string;
+}) {
   const [clock, setClock] = useState<BasketClock>("trade");
   const [active, setActive] = useState<number | null>(null);
   const svgs = useRef<Record<string, SVGSVGElement | null>>({});
@@ -123,7 +132,7 @@ export function IndexChart({ days, model }: { days: BasketDay[]; model: BasketMo
               aria-pressed={clock === c.key}
               onClick={() => {
                 setClock(c.key);
-                trackEvent("index_clock", { clock: c.key });
+                trackEvent("index_clock", { clock: c.key, who: who === "members of Congress" ? "congress" : "insiders" });
               }}
               className={cn(
                 "rounded-chip px-2.5 py-1 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
@@ -182,7 +191,7 @@ export function IndexChart({ days, model }: { days: BasketDay[]; model: BasketMo
             className={cn("mt-3 w-full touch-pan-y select-none rounded-[10px] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring", L.className)}
             role="img"
             tabIndex={0}
-            aria-label={`Index of the stocks members of Congress bought and sold against the S&P 500, ${longDay(days[0].date)} to ${longDay(days[last].date)}, all starting at 100. Stocks bought: ${moveText(lines[0].values[last])}. Stocks sold: ${moveText(lines[1].values[last])}. S&P 500: ${moveText(lines[2].values[last])}. Arrow keys step through the sessions.`}
+            aria-label={`Index of the stocks ${who} bought and sold against the S&P 500, ${longDay(days[0].date)} to ${longDay(days[last].date)}, all starting at 100. Stocks bought: ${moveText(lines[0].values[last])}. Stocks sold: ${moveText(lines[1].values[last])}. S&P 500: ${moveText(lines[2].values[last])}. Arrow keys step through the sessions.`}
             onPointerMove={(e) => pick(L.key, e.clientX)}
             onPointerDown={(e) => pick(L.key, e.clientX)}
             onPointerLeave={(e) => {

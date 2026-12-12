@@ -56,6 +56,7 @@ export const TITLES: Record<string, string> = {
   get_insider_activity: "SEC Form 4 insider trades for one issuer",
   get_track_record: "Members' track record",
   get_congress_index: "Congress vs S&P 500 index",
+  get_insider_index: "Insiders vs S&P 500 index (SEC Form 4)",
   get_coverage: "What the data covers",
 };
 

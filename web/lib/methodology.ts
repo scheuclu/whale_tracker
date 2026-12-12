@@ -229,7 +229,10 @@ export const QUOTING_RULES: QuotingRule[] = [
       "record's, plus two that protect a plain average from bad prices: a stock must close at $1 or more on the day it " +
       "enters, and a one-day move of more than fivefold either way is read as a fault in the price series and skipped. Say \"an equal-weight index of the stocks members of Congress bought moved N% over the period, against " +
       "M% for SPY\", never \"Congress returned\", \"Congress's portfolio\" or \"Congress beat the market by\". It " +
-      "is not advice and not evidence of wrongdoing.",
+      "is not advice and not evidence of wrongdoing. Corporate insiders get the same index in a view of their own " +
+      "(`/rankings?view=insider-index`, `/api/v1/insider-index`): one decision is one Form 4's buys or sells of one stock " +
+      "by its primary reporting owner, the trade-date lines are provisional for a week (Form 4 is due in two business " +
+      "days), and its history starts in September 2026. It is never combined with the members' index.",
   },
   {
     id: "not-advice",
@@ -507,6 +510,12 @@ export const API_ENDPOINTS: Endpoint[] = [
     summary:
       "Congress vs S&P 500: an equal-weight index of the stocks members bought and of the stocks they sold, each held 90 trading days, from the trade and from the disclosure, beside SPY (100 at the start). The stocks' move, not a portfolio. series = daily (default), monthly or none.",
     example: "/api/v1/congress-index?series=monthly",
+  },
+  {
+    path: "/api/v1/insider-index",
+    summary:
+      "Insiders vs S&P 500: the same index for SEC Form 4 decisions (the stocks corporate insiders bought and sold in their own companies), never combined with Congress. series = daily (default), monthly or none.",
+    example: "/api/v1/insider-index?series=monthly",
   },
   { path: "/api/v1/feed.md", summary: "The latest congressional trades and coverage as Markdown.", example: "/api/v1/feed.md" },
 ];

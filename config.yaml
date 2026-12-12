@@ -133,6 +133,12 @@ x:
   # all of them would make the account a Form 4 feed with a Congress tracker
   # attached. The rest stay on the dashboard. 0 posts none.
   max_insider_filings_per_day: 4
+  # One post a week with Congress vs S&P 500: how the indexes of the stocks
+  # members bought and sold moved over the week's sessions against SPY, by
+  # trade date, linking /rankings?view=index (#157). Posted once the line
+  # reaches the week's Friday, once per week; a week more than about eight
+  # days old is never posted. ~$0.20 a week.
+  weekly_index: true
 
 telegram:
   # The bot token and chat id are secrets and stay in the environment; this
@@ -436,17 +442,18 @@ issuers:
   refresh_days: 7
 
 basket:
-  # Congress vs S&P 500 (/rankings?view=index): an equal-weight index of the
-  # stocks in members' track-record decisions, bought and sold apart, on the
-  # trade clock and the disclosure clock, against SPY. Each decision is held
-  # 90 trading days and weighs one: no bracket enters it, and it is the
-  # stocks' move, never anyone's portfolio. See CLAUDE.md, "Congress vs
-  # S&P 500".
+  # Congress vs S&P 500 (/rankings?view=index) and Insiders vs S&P 500
+  # (/rankings?view=insider-index): equal-weight indexes of the stocks in the
+  # track-record decisions, bought and sold apart, on the trade clock and the
+  # disclosure clock, against SPY. Each decision is held 90 trading days and
+  # weighs one: no bracket or value enters it, and it is the stocks' move,
+  # never anyone's portfolio. The two are never one line. See CLAUDE.md,
+  # "Congress vs S&P 500".
   #
   # Series are fetched in the poll run and never stored; only running sums
-  # and the published line are. After the first fill (~1,200 requests, spread
-  # over a day of runs, or one `python -m whale basket`) a day's work is the
-  # ~500 tickers with a decision still inside its 90 days, once per session.
+  # and the published lines are. Requests carry twenty tickers each (Yahoo's
+  # spark endpoint), Congress's first: a day's work is the ~2,500 tickers with
+  # a decision inside its 90 days, about 130 requests, once per session.
   enabled: true
   budget_seconds: 60
 
