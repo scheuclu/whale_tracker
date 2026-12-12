@@ -147,3 +147,53 @@ export function monthlySessions(days: BasketDay[]): BasketDay[] {
   if (last && out[out.length - 1] !== last) out.push(last);
   return out;
 }
+
+/** A fraction as a signed percentage: 0.0213 → "+2.1%", never "−0.0%". */
+export function changeText(fraction: number): string {
+  const v = Math.round(fraction * 1000) / 10;
+  if (v === 0) return "0.0%";
+  return `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}%`;
+}
+
+export type WeekMoves = {
+  first: string;
+  last: string;
+  /** The line reaches the week's Friday (or past it). */
+  complete: boolean;
+  /** The week is inside the trade clock's provisional window. */
+  provisional: boolean;
+  bought: number;
+  sold: number;
+  spy: number;
+};
+
+function addDays(iso: string, n: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * How each trade-clock line moved over the week `monday`–`monday + 6`: the
+ * week's last stored level against the last one before the week, minus one.
+ * The same arithmetic as `basket.week_moves` in src/whale/basket.py (the X
+ * post, the Telegram digest), tested on the same figures. Null when the line
+ * has no session in the week or none before it.
+ */
+export function weekMoves(days: BasketDay[], model: BasketModel, monday: string): WeekMoves | null {
+  const sunday = addDays(monday, 6);
+  const inWeek = days.filter((d) => d.date >= monday && d.date <= sunday);
+  const before = days.filter((d) => d.date < monday);
+  if (!inWeek.length || !before.length) return null;
+  const end = inWeek[inWeek.length - 1];
+  const prev = before[before.length - 1];
+  return {
+    first: inWeek[0].date,
+    last: end.date,
+    complete: model.through >= addDays(monday, 4),
+    provisional: end.date > model.provisional_after,
+    bought: end.bought_trade / prev.bought_trade - 1,
+    sold: end.sold_trade / prev.sold_trade - 1,
+    spy: end.spy / prev.spy - 1,
+  };
+}

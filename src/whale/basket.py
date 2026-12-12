@@ -499,3 +499,61 @@ def reset(conn: sqlite3.Connection, populations: tuple[Population, ...] = POPULA
             conn.execute(f"DELETE FROM {table}")
         conn.execute("DELETE FROM sync_state WHERE key = ?", (pop.state_complete,))
     conn.commit()
+
+
+# --- one week of the line (the weekly X post, the Telegram digest) --------------------
+
+
+@dataclass(frozen=True)
+class WeekMoves:
+    """How each trade-clock line moved over one week's sessions, as stored.
+
+    A move is level(last session of the week) / level(last session before
+    it) − 1, a fraction; `*_since` is level / 100 − 1 since the line's start.
+    The same arithmetic as `weekMoves` in web/lib/basket.ts (the weekly
+    recap page), tested on the same figures. Stocks' moves, never returns.
+    """
+
+    monday: str
+    first: str          # the week's first session on the line
+    last: str           # the week's last session on the line
+    complete: bool      # the line reaches the week's Friday (or past it)
+    provisional: bool   # the week is inside the trade clock's provisional window
+    bought: float
+    sold: float
+    spy: float
+    start_date: str
+    bought_since: float
+    sold_since: float
+    spy_since: float
+
+
+def week_moves(conn: sqlite3.Connection, monday: date, pop: Population = CONGRESS) -> WeekMoves | None:
+    """The trade-clock lines over the week starting `monday`, or None when the
+    line has no session in it or none before it."""
+    model = conn.execute(f"SELECT * FROM {pop.model} WHERE id = 1").fetchone()
+    if model is None:
+        return None
+    lo, hi = monday.isoformat(), (monday + timedelta(days=6)).isoformat()
+    end = conn.execute(f"SELECT * FROM {pop.levels} WHERE date BETWEEN ? AND ? ORDER BY date DESC LIMIT 1",
+                       (lo, hi)).fetchone()
+    prev = conn.execute(f"SELECT * FROM {pop.levels} WHERE date < ? ORDER BY date DESC LIMIT 1",
+                        (lo,)).fetchone()
+    if end is None or prev is None:
+        return None
+    first = conn.execute(f"SELECT MIN(date) FROM {pop.levels} WHERE date BETWEEN ? AND ?",
+                         (lo, hi)).fetchone()[0]
+    base = stats.BASKET_BASE
+    return WeekMoves(
+        monday=lo, first=first, last=end["date"],
+        complete=model["through"] >= (monday + timedelta(days=4)).isoformat(),
+        provisional=end["date"] > model["provisional_after"],
+        bought=end["bought_trade"] / prev["bought_trade"] - 1,
+        sold=end["sold_trade"] / prev["sold_trade"] - 1,
+        spy=end["spy"] / prev["spy"] - 1,
+        start_date=model["start_date"],
+        bought_since=end["bought_trade"] / base - 1,
+        sold_since=end["sold_trade"] / base - 1,
+        spy_since=end["spy"] / base - 1,
+    )
+

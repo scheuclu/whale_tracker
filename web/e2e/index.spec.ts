@@ -104,3 +104,23 @@ test("Insiders vs S&P 500 is its own page, one switch away, never on Congress's 
   await expect(page.getByText("Never mixed with Congress.")).toBeAttached();
   await expect(page.locator("main")).not.toContainText(/members of Congress bought/);
 });
+
+test("the weekly recap carries the week on the index once the line covers it", async ({ page, request }) => {
+  const api = await request.get("/api/v1/congress-index?series=none");
+  const body = (await api.json()) as { data: { available: boolean; latest?: { date: string } } };
+  await visit(page, "/weekly");
+  const latest = page.locator('a[href^="/weekly/20"]').first();
+  await latest.click();
+  await page.waitForLoadState("networkidle");
+  const section = page.locator("[data-index-week]");
+  if (!body.data.available) {
+    await expect(section).toHaveCount(0);
+    return;
+  }
+  // Present only for a week the line covers; when it is, it names every line in words.
+  if (await section.count()) {
+    for (const name of ["Stocks members bought", "Stocks they sold", "S&P 500"]) await expect(section).toContainText(name);
+    await expect(section).toContainText(/[+−]?\d+\.\d%/);
+    await expect(page.getByText(/not anyone’s portfolio/)).toBeVisible();
+  }
+});

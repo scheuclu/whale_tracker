@@ -445,3 +445,47 @@ def test_a_series_that_stopped_long_ago_is_done_and_holds_nothing(conn):
     assert result.pop("congress").through == "2026-04-30"
     row = conn.execute("SELECT through FROM basket_members WHERE ticker = 'DOWN' AND clock = 'trade'").fetchone()
     assert row["through"] == "2026-04-30"
+
+
+# --- one week of the line ---------------------------------------------------------
+
+# The same figures as `WEEK` in web/lib/basket.test.ts: the weekly recap page
+# and the Python surfaces (the X post, the digest) must read a week alike.
+WEEK_LEVELS = [
+    # date, spy, bought_trade, sold_trade
+    ("2026-12-04", 101.0, 102.0, 99.0),
+    ("2026-12-07", 102.0, 101.0, 100.0),
+    ("2026-12-11", 103.02, 101.49, 100.98),
+]
+
+
+def index_fixture(conn, through="2026-12-11", levels=WEEK_LEVELS):
+    """A published Congress line, as basket.rebuild_levels leaves it."""
+    conn.execute("DELETE FROM basket_levels")
+    conn.execute("DELETE FROM basket_model")
+    for d, spy, b, s in levels:
+        conn.execute("INSERT INTO basket_levels (date, spy, bought_trade, sold_trade, bought_disclosure, "
+                     "sold_disclosure, n_bought_trade, n_sold_trade, n_bought_disclosure, n_sold_disclosure) "
+                     "VALUES (?,?,?,?,?,?,30,30,30,30)", (d, spy, b, s, b, s))
+    conn.execute("INSERT INTO basket_model (id, hold_sessions, min_constituents, start_date, through, "
+                 "provisional_after, decisions_bought, decisions_sold, min_entry_close, "
+                 "decisions_under_floor, built_at) VALUES (1, 90, 20, '2026-01-14', ?, '2026-10-27', "
+                 "100, 100, 1.0, 0, 'x')", (through,))
+    conn.commit()
+
+
+def test_a_week_is_its_last_session_against_the_one_before_it(conn):
+    from datetime import date
+
+    index_fixture(conn)
+    w = basket.week_moves(conn, date(2026, 12, 7))
+    assert (w.first, w.last, w.complete, w.provisional) == ("2026-12-07", "2026-12-11", True, True)
+    assert w.bought == pytest.approx(-0.005)
+    assert w.sold == pytest.approx(0.02)
+    assert w.spy == pytest.approx(0.02)
+    assert (w.bought_since, w.sold_since, w.spy_since) == pytest.approx((0.0149, 0.0098, 0.0302))
+    assert basket.week_moves(conn, date(2026, 11, 30)) is None              # no session before it
+    assert basket.week_moves(conn, date(2026, 12, 14)) is None              # nothing in it yet
+    index_fixture(conn, through="2026-12-09", levels=WEEK_LEVELS[:2])
+    partial = basket.week_moves(conn, date(2026, 12, 7))
+    assert partial.last == "2026-12-07" and not partial.complete

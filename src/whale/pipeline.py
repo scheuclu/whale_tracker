@@ -1462,6 +1462,9 @@ def _post_to_x(conn: sqlite3.Connection, config: Config, dry_run: bool = False) 
         for text in result.previews:
             print("\n" + "─" * 60 + "\n[X] " + text)
         log.info("x: %s", result.summary())
+        # A refused key, spent credits or a rate limit stops every post alike.
+        if config.x.weekly_index and not result.stopped:
+            log.info("x weekly index: %s", xpost.sync_index(conn, config, dry_run=dry_run))
     except Exception:
         log.exception("x posting failed")
 
