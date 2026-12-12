@@ -103,6 +103,11 @@ test.describe("signed in", () => {
       data: { text: "$MSFT" },
     });
     expect(refused.status()).toBe(403);
+    const scoutRefused = await page.request.post("/api/admin/reply-scout", {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { action: "add", username: "someone" },
+    });
+    expect(scoutRefused.status()).toBe(403);
 
     // The operator sees that reader and what they follow, uncached.
     await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(signLoginToken(admin!, SECRET!))}&next=%2Fadmin`);
@@ -122,6 +127,28 @@ test.describe("signed in", () => {
     await expect(draft).toContainText("$MSFT");
     const reply = draft.getByRole("link", { name: "Reply on X" });
     await expect(reply).toHaveAttribute("href", /^https:\/\/x\.com\/intent\/post\?.*in_reply_to=1867000000000000001/);
+    // The reply scout's suggestions: a seeded run (WHALE_TEST_FAKE_SCOUT=1,
+    // lib/reply-scout.ts), dismissed and restored, and its account list edited.
+    if (process.env.WHALE_TEST_FAKE_SCOUT === "1") {
+      const suggestion = page.locator("[data-scout-suggestion='1867000000000000002']");
+      await expect(suggestion).toContainText("@example_markets");
+      await expect(suggestion.getByRole("link", { name: "Reply on X" }).first()).toHaveAttribute(
+        "href",
+        /^https:\/\/x\.com\/intent\/post\?.*in_reply_to=1867000000000000002/
+      );
+      await expect(suggestion.locator("[data-scout-reply]")).toContainText("utm_source=x_reply");
+      await suggestion.getByRole("button", { name: "Dismiss" }).click();
+      await expect(suggestion).toHaveCount(0);
+      await page.getByText("1 dismissed").click();
+      await page.getByRole("button", { name: "Restore" }).click();
+      await expect(suggestion).toBeVisible();
+      await page.locator("#scout-handle").fill("@example_added");
+      await page.getByRole("button", { name: "Add account" }).click();
+      const added = page.locator("[data-scout-account='example_added']");
+      await expect(added).toContainText("added by you");
+      await page.getByRole("button", { name: "Remove @example_added" }).click();
+      await expect(added).toHaveCount(0);
+    }
     const row = page.locator(`[data-admin-account='${reader}']`);
     await expect(row).toContainText("MSFT");
     await expect(row).toContainText("Gets the digest");

@@ -695,6 +695,48 @@ parser stays faithful to the PDF and the UI flags the row rather than
   surnames in the roster and the post id, then dropped: never stored or
   logged. Drafts follow the range, insider-value and wording rules and fit
   X's weighted 280 (`xLength` mirrors `xpost.weighted_length`).
+- **The reply scout** (`.github/workflows/reply-scout.yml`,
+  `web/lib/reply-scout*.ts`, `web/scripts/reply-scout.ts`; asked for on
+  2026-12-12: "run in CI, explore interesting posts, present possible
+  replies in the admin window, every other day, and permanently store
+  interesting accounts to check again"). Scheduled daily, it runs only 40
+  hours after the last stored run (`MIN_HOURS_BETWEEN_RUNS`), so a dropped
+  schedule shifts it a day; dispatch with `force` to run now. A run reads
+  recent X posts (app-only bearer, recent search, one page per query, at
+  most `--max-posts` (100) posts, since the last run and ≤ 48 h old): the
+  **listed accounts first** (`from:` batches within X's 512 characters,
+  filtered to the subject, since they post about everything and every
+  returned post is billed), then topic searches built from the database
+  (members with the most trades in recent filings, the tickers most members
+  traded, `min_likes:`). Each candidate (unseen, open to replies, English,
+  two per author, most engaged first, a listed account's posts ×1.5) is
+  grounded by `replyDrafts` on its text and link; **one Claude Opus 5.5
+  call** (`reply-scout-model.ts`, server-side fallback on, `QUOTING_RULES`
+  embedded, strangers' text fenced as data) picks at most six posts, writes
+  each reply and says which authors to keep checking. **Claude writes the
+  words, never the figures**: `checkReply` refuses a reply with a figure
+  the post's drafts do not contain (so a range cannot be rounded or
+  collapsed), a link that is not one of them, a link/mention/hashtag of its
+  own, a second cashtag or one the facts do not name, a forbidden word
+  (`FORBIDDEN`: profit/returns/alpha/outperform/beat the market, insider
+  trading/corrupt/illegal/crime/scam/rigged, buy/sell advice), or past 280
+  with the link; the data draft then stands in and the reason is shown.
+  Without `ANTHROPIC_API_KEY` the run still works: the most engaged posts
+  that name something, with their first data draft, and no new accounts.
+  **The list is permanent** (`reply-scout/accounts.json`): the scout adds
+  an author Claude would follow with ≥ 2,000 followers up to 60 accounts,
+  /admin adds and removes by hand, and a removed handle (`removed`) is never
+  added back by the scout. Runs are `reply-scout/runs/<at>.json`, the last
+  10 kept; /admin shows the newest (dismiss/restore). All in the private
+  Blob store (`BLOB_READ_WRITE_TOKEN` in GitHub secrets), never in the
+  repository: it is public, and so is the CI log, which prints counts only
+  (never a handle or a post; X's error detail can quote the query, so only
+  its status and title are kept). Cost per run: X bills $0.005 a post and
+  $0.01 an author returned (once per UTC day), so ~$1 for 100 posts, plus
+  the model call; the run stores its estimate. A Telegram note goes to the
+  operator's chat when a run has suggestions. e2e shows a seeded run
+  (`WHALE_TEST_FAKE_SCOUT=1` with the memory store, never on Vercel). It
+  posts nothing, ever: that stays the operator's click.
 - Bounded: alerts older than `x.max_age_hours` (24) are never posted, which
   also stops the first enabled run replaying history; at most
   `x.max_per_run` (5) per run; a 401/402/429 stops the step for the run

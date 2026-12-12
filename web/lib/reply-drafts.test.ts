@@ -72,3 +72,24 @@ test("nothing recognisable falls back to the index, or to nothing before it exis
     assert.match(d.text, /not (anyone's )?a? ?portfolio/);
   }
 });
+
+test("a surname that is also a first name or a word needs the full name or a title", async () => {
+  const bessent = await replyDrafts("Scott Bessent says export controls on $NVDA stay");
+  assert.ok(!bessent.found.some((f) => /Scott/.test(f)), bessent.found.join(", "));
+  const rick = await replyDrafts("Rick Scott and Austin Scott both talked chips today");
+  assert.deepEqual(rick.found.filter((f) => /Scott/.test(f)).sort(), ["Austin Scott", "Rick Scott"]);
+  const titled = await replyDrafts("Sen. Rick Scott disclosed more stock this week");
+  assert.deepEqual(titled.found.filter((f) => /Scott/.test(f)), ["Rick Scott"], "the full name wins over the other Scott");
+  const typed = await replyDrafts("Scott");
+  assert.ok(typed.found.includes("Rick Scott"), "a surname typed alone into the box still finds members");
+  const distinct = await replyDrafts("What is Pelosi buying now");
+  assert.ok(distinct.found.some((f) => /Pelosi/.test(f)), "a distinctive surname alone is enough");
+});
+
+test("a member whose rows are all scanned paper says so, never \"0 tickers\"", async () => {
+  const r = await replyDrafts("Ro Khanna");
+  const activity = r.drafts.find((d) => d.kind === "activity");
+  assert.ok(activity, r.drafts.map((d) => d.kind).join(", "));
+  assert.doesNotMatch(activity.text, /\b0 tickers?\b/);
+  assert.match(activity.text, /scanned paper filings/);
+});
