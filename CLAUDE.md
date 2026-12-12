@@ -364,8 +364,8 @@ parser stays faithful to the PDF and the UI flags the row rather than
   `sync_state.edgar_skipped`).
 - `insiders.sync` runs after every congressional step in `pipeline.run` and
   must never raise into it; only the price step (`prices.sync`, #53), the
-  issuer classification (#55) and the track record run after it, under the
-  same rule.
+  issuer classification (#55), the track record and the Congress vs S&P 500
+  baskets run after it, under the same rule.
 
 ## Issuer classification (SIC sectors)
 
@@ -509,6 +509,62 @@ parser stays faithful to the PDF and the UI flags the row rather than
   `insider-history.yml` (see *SEC Form 4*). After a load, the poll runs'
   track step fetches a series for every insider ticker again (~2,100, 0.5 s
   each, 240 s a run) before the new decisions are scored.
+
+## Congress vs S&P 500 (`/rankings?view=index`, `basket_*` tables)
+
+- The user asked for "a congress vs sp500 chart, an actual value-go-up chart
+  tracking members" (2026-12-12). Decided: **an index of stocks built by a
+  rule, never a portfolio.** A filing gives a bracket, not a position, and
+  says nothing of prior holdings or exits, so an account-value line would be
+  invented. Never "Congress returned", "Congress's portfolio", "profit" or
+  "alpha"; the quoting rule is `congress-index` in `web/lib/methodology.ts`
+  and the page's caption is that rule's text.
+- **The rule** (`stats.basket_moves`, `stats.basket_levels`): every
+  track-record decision (`track_decisions`, `exclusion IS NULL` — same unit,
+  same exclusions) enters a basket at the close of its t0 and leaves
+  `BASKET_HOLD_SESSIONS` (90, the track record's default horizon) trading
+  days later. A basket's daily move is the **plain average** of its
+  constituents' close-to-close moves: every decision weighs one, **no
+  bracket or amount enters it** — do not "improve" it with bracket weights.
+  Four baskets: bought / sold × trade clock / disclosure clock. The sold
+  basket is the stocks themselves, not a short. SPY is benchmark and
+  calendar. All five lines are 100 on the first session every basket holds
+  `BASKET_MIN_CONSTITUENTS` (20). Dividends ignored on every line.
+- **Two guards against bad prices**, because a plain average gives one
+  garbage quote the say of a real company: a stock enters only if it closed
+  at `BASKET_MIN_ENTRY_CLOSE` ($1) or more on its entry session (decided
+  once and stored in `basket_members.skipped`, counted on the page), and a
+  close beyond `BASKET_BREAK_RATIO` (5×, either way) of the previous one is
+  a break in the series and carries nothing. On the first fill (2026-12-12)
+  MICR, a sub-penny quote, "moved" +16,933% in one session and lifted the
+  whole sold basket 36%.
+- **The trade-clock lines are revised** as filings arrive (a trade filed
+  today joins on its trade date), so sessions after
+  `basket_model.provisional_after` (45 days back) are drawn as provisional.
+  The disclosure-clock lines are never revised.
+- **Series are never stored** here either. `basket_days` keeps running sums
+  (per basket and session: sum of moves, count); `basket_members` records
+  how far each (decision, clock) has been added, so a run fetches only
+  tickers with a decision still inside its hold, once per session. A
+  decision that disappears or changes is **subtracted** from a fresh fetch
+  of its series, then re-added in its new shape. `basket_levels` (the
+  published line) and `basket_model` are rebuilt **only when nothing is left
+  to add**, so the line never shows a half-updated day; a ticker with no
+  series today is asked again after the next session and does not hold the
+  line back.
+- Runs after the track record in `pipeline.run` (`_sync_basket`), never
+  raises, under `basket.budget_seconds` (60) and the run's soft deadline.
+  The first fill is ~1,200 requests spread over a day of runs;
+  `whale basket` does it by hand, `--rebuild` starts over after a rule
+  change (the hold, the floor, the inclusion).
+- **Derived once in Python, read by SQL**: `web/lib/basket-queries.ts` reads
+  the two tables and computes no level; the web guards on the tables and on
+  the line existing ("being computed"). The chart
+  (`web/app/rankings/index-chart.tsx`) follows the data-viz rules: bought
+  blue, sold orange, SPY mid grey dashed, every line named and its value
+  printed.
+- Audit `check_basket`: INFO the line's span and levels; WARN `basket_stale`
+  only when a published line is more than 5 trading days behind.
 
 ## Public X posts (`x`, `xpost.py`)
 

@@ -435,6 +435,21 @@ issuers:
   # change; weekly keeps renamed and newly listed issuers current.
   refresh_days: 7
 
+basket:
+  # Congress vs S&P 500 (/rankings?view=index): an equal-weight index of the
+  # stocks in members' track-record decisions, bought and sold apart, on the
+  # trade clock and the disclosure clock, against SPY. Each decision is held
+  # 90 trading days and weighs one: no bracket enters it, and it is the
+  # stocks' move, never anyone's portfolio. See CLAUDE.md, "Congress vs
+  # S&P 500".
+  #
+  # Series are fetched in the poll run and never stored; only running sums
+  # and the published line are. After the first fill (~1,200 requests, spread
+  # over a day of runs, or one `python -m whale basket`) a day's work is the
+  # ~500 tickers with a decision still inside its 90 days, once per session.
+  enabled: true
+  budget_seconds: 60
+
 track_record:
   # The members' track record (/politicians?view=track): how each stock a
   # member traded moved afterwards against SPY, from the trade date and from

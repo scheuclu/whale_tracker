@@ -1292,6 +1292,97 @@ def session_after(calendar: list[str], day: str) -> int | None:
     return i if i < len(calendar) else None
 
 
+# --- Congress vs S&P 500: the baskets (basket.py) ----------------------------------
+
+# A decision stays in its basket this many trading days after its t0: the
+# track record's default horizon, so the line and the ranking describe the
+# same window.
+BASKET_HOLD_SESSIONS = TRACK_DEFAULT_HORIZON
+# The line starts on the first session every basket has this many
+# constituents: an average of three stocks is those three stocks.
+BASKET_MIN_CONSTITUENTS = 20
+# Trade-clock sessions newer than this many days are provisional: trades made
+# then may still be filed (the STOCK Act's 45-day deadline).
+BASKET_PROVISIONAL_DAYS = 45
+# A stock enters only if it closed at or above this on its entry session. An
+# equal-weight average gives a sub-dollar quote the same say as Microsoft,
+# and those quotes are where the source's bad data lives: MICR "moved"
+# +16,933% in one session (0.0003 -> 0.0511) and took the whole sold basket up
+# 36% with it (first fill, 2026-12-12).
+BASKET_MIN_ENTRY_CLOSE = 1.0
+# A close more than this many times the previous one, or less than one over
+# it, is read as a break in the series (an unadjusted split, a bad tick), not
+# a move: the session contributes nothing and the stock carries on from the
+# new close. A genuine fivefold day is lost with it; that is the price.
+BASKET_BREAK_RATIO = 5.0
+BASKET_SERIES = ("bought_trade", "sold_trade", "bought_disclosure", "sold_disclosure")
+BASKET_BASE = 100.0
+
+
+def basket_moves(calendar: list[str], closes: dict[str, float], i0: int,
+                 hold: int = BASKET_HOLD_SESSIONS) -> list[tuple[str, float]]:
+    """One constituent's close-to-close moves, by session, while it is held:
+    from the close of session `i0` (or the ticker's first close after it) to
+    session `i0 + hold`, or the calendar's end. A session the ticker has no
+    close on carries nothing; the next close's move spans the gap. A series
+    that stops (delisted, acquired) simply stops contributing. A close beyond
+    BASKET_BREAK_RATIO of the previous one is a break in the series: nothing
+    is carried for that session."""
+    out: list[tuple[str, float]] = []
+    previous = closes.get(calendar[i0])
+    for j in range(i0 + 1, min(i0 + hold, len(calendar) - 1) + 1):
+        close = closes.get(calendar[j])
+        if close is None:
+            continue
+        if previous is not None and 1 / BASKET_BREAK_RATIO <= close / previous <= BASKET_BREAK_RATIO:
+            out.append((calendar[j], close / previous - 1.0))
+        previous = close
+    return out
+
+
+def basket_entry_close(calendar: list[str], closes: dict[str, float], i0: int,
+                       hold: int = BASKET_HOLD_SESSIONS) -> float | None:
+    """The close a constituent enters at: session `i0`'s, or its first close
+    after it inside the hold. None while it has none yet."""
+    for j in range(i0, min(i0 + hold, len(calendar) - 1) + 1):
+        close = closes.get(calendar[j])
+        if close is not None:
+            return close
+    return None
+
+
+def basket_levels(calendar: list[str], bench: dict[str, float],
+                  days: dict[str, dict[str, tuple[float, int]]],
+                  min_constituents: int | None = None) -> list[dict]:
+    """The published line: one row per session from the first on which every
+    basket has `min_constituents`, each basket and the benchmark rebased to
+    BASKET_BASE there. A basket's level moves by the plain average of its
+    constituents' moves (`days[series][date] = (sum of moves, count)`); a
+    session with no constituent leaves it where it was. `[]` when no session
+    qualifies yet."""
+    if min_constituents is None:
+        min_constituents = BASKET_MIN_CONSTITUENTS
+    start = next((i for i, d in enumerate(calendar)
+                  if all(days.get(s, {}).get(d, (0.0, 0))[1] >= min_constituents
+                         for s in BASKET_SERIES)), None)
+    if start is None:
+        return []
+    levels = {s: BASKET_BASE for s in BASKET_SERIES}
+    base = bench[calendar[start]]
+    rows = []
+    for i in range(start, len(calendar)):
+        d = calendar[i]
+        row: dict = {"date": d, "spy": BASKET_BASE * bench[d] / base}
+        for s in BASKET_SERIES:
+            total, n = days.get(s, {}).get(d, (0.0, 0))
+            if i > start and n > 0:
+                levels[s] *= 1.0 + total / n
+            row[s] = levels[s]
+            row[f"n_{s}"] = max(n, 0)
+        rows.append(row)
+    return rows
+
+
 def track_excess(calendar: list[str], bench: dict[str, float], closes: dict[str, float],
                  i0: int | None, horizon: int) -> float | None:
     """The ticker's move from session i0 to i0 + horizon minus the benchmark's.

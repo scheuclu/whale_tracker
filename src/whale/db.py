@@ -66,7 +66,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 # The alerts table's columns, shared by the fresh-database DDL and the
 # version-13 rebuild so the two cannot drift.
@@ -536,6 +536,67 @@ CREATE TABLE IF NOT EXISTS track_price_fetches (
 );
 """
 
+# Congress vs S&P 500 (schema 20, basket.py): an equal-weight index of the
+# stocks in members' track-record decisions, never a portfolio — no bracket
+# enters it. Derived in Python; the dashboard only reads `basket_levels` and
+# `basket_model`.
+_BASKET_DDL = """
+-- How far each (decision, clock) has been added to its basket. `through` is
+-- the last session processed (t0 = nothing added yet); `stale` marks a pair
+-- whose decision is gone or changed, waiting to be subtracted; `checked` is
+-- the session a fetch last came back empty, so it is asked once a day.
+CREATE TABLE IF NOT EXISTS basket_members (
+  decision_id INTEGER NOT NULL,
+  clock TEXT NOT NULL,                 -- 'trade' | 'disclosure'
+  ticker TEXT NOT NULL,
+  direction TEXT NOT NULL,             -- 'buy' | 'sell'
+  t0 TEXT NOT NULL,
+  through TEXT NOT NULL,
+  skipped INTEGER,                     -- 1: entered under stats.BASKET_MIN_ENTRY_CLOSE, never added;
+                                       -- 0: in; NULL: no entry close seen yet
+  stale INTEGER NOT NULL DEFAULT 0,
+  checked TEXT,
+  PRIMARY KEY (decision_id, clock)
+);
+
+-- Running sums: per basket and session, the constituents' close-to-close
+-- moves added up, and how many there were.
+CREATE TABLE IF NOT EXISTS basket_days (
+  series TEXT NOT NULL,                -- stats.BASKET_SERIES
+  date TEXT NOT NULL,
+  move_sum REAL NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (series, date)
+);
+
+-- The published line: each basket and SPY rebased to 100 on the first
+-- session every basket has stats.BASKET_MIN_CONSTITUENTS. Rebuilt wholesale,
+-- and only when no decision is owed a session.
+CREATE TABLE IF NOT EXISTS basket_levels (
+  date TEXT PRIMARY KEY,
+  spy REAL NOT NULL,
+  bought_trade REAL NOT NULL, sold_trade REAL NOT NULL,
+  bought_disclosure REAL NOT NULL, sold_disclosure REAL NOT NULL,
+  n_bought_trade INTEGER NOT NULL, n_sold_trade INTEGER NOT NULL,
+  n_bought_disclosure INTEGER NOT NULL, n_sold_disclosure INTEGER NOT NULL
+);
+
+-- What the line stands on (one row).
+CREATE TABLE IF NOT EXISTS basket_model (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  hold_sessions INTEGER NOT NULL,
+  min_constituents INTEGER NOT NULL,
+  start_date TEXT NOT NULL,
+  through TEXT NOT NULL,
+  provisional_after TEXT NOT NULL,     -- trade-clock sessions after this may still gain trades
+  decisions_bought INTEGER NOT NULL,   -- decisions that have entered a basket (trade clock)
+  decisions_sold INTEGER NOT NULL,
+  min_entry_close REAL NOT NULL,       -- stats.BASKET_MIN_ENTRY_CLOSE
+  decisions_under_floor INTEGER NOT NULL,  -- decisions left out for entering under it
+  built_at TEXT NOT NULL
+);
+"""
+
 # Insider track record (schema 17): the same measurement for corporate
 # insiders, in tables of its own (CLAUDE.md, "Track record" → "Insiders
 # later"). A decision is (primary reporting owner, ticker, direction, Form 4)
@@ -747,6 +808,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         # Public Telegram channel; empty until the step first runs with
         # telegram.public_channel set.
         conn.executescript(_CHANNEL_POSTS_DDL)
+    if version < 20:
+        # Congress vs S&P 500 baskets; filled by the poll run's basket step
+        # (or `whale basket`), which needs the price source.
+        conn.executescript(_BASKET_DDL)
     if version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()

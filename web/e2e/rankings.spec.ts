@@ -1,10 +1,11 @@
 import { expect, test, visit } from "./fixtures";
 
-test("rankings: one page, four views, each a link", async ({ page }) => {
+test("rankings: one page, its views, each a link", async ({ page }) => {
   await visit(page, "/rankings");
   const nav = page.getByRole("navigation", { name: "Rankings" });
   for (const [name, href] of [
     ["Track record", "/rankings"],
+    ["vs S&P 500", "/rankings?view=index"],
     ["Most active", "/rankings?view=active"],
     ["Late filers", "/rankings?view=late"],
     ["Trends", "/rankings?view=trends"],

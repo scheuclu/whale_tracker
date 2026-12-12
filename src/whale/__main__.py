@@ -126,6 +126,17 @@ def main(argv: list[str] | None = None) -> int:
                          help="the corporate insiders' track record (Form 4 filers) instead of "
                               "the members'; own tables, never one ranking with them")
 
+    p_basket = sub.add_parser(
+        "basket",
+        help="update the Congress vs S&P 500 baskets: an index of the stocks members "
+             "bought and sold, from the track-record decisions (resumable)")
+    p_basket.add_argument("--budget-seconds", type=float, default=0,
+                          help="stop fetching after this long; the next run continues "
+                               "(default 0 = until done)")
+    p_basket.add_argument("--rebuild", action="store_true",
+                          help="forget what was added and start from the decisions again "
+                               "(after a rule change; ~1,200 requests)")
+
     p_ins = sub.add_parser("insiders", help="issuer leaderboard for insider trades")
     p_ins.add_argument("--since", type=_parse_since, default=None, metavar="30d")
     p_ins.add_argument("--by", choices=("value", "insiders"), default="value")
@@ -337,6 +348,19 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             conn.close()
         print(f"track record ({population.name}): {result.summary()}")
+        return 0 if not result.status.startswith(("error", "blocked", "throttled")) else 1
+
+    if args.command == "basket":
+        from . import basket
+
+        conn = db.connect(config.db_path)
+        try:
+            if args.rebuild:
+                basket.reset(conn)
+            result = basket.sync(conn, config, budget_seconds=args.budget_seconds)
+        finally:
+            conn.close()
+        print(f"basket: {result.summary()}")
         return 0 if not result.status.startswith(("error", "blocked", "throttled")) else 1
 
     from . import query
