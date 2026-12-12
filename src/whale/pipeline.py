@@ -204,8 +204,9 @@ def _sync_track_record(conn: sqlite3.Connection, config: Config, dry_run: bool =
 def _sync_basket(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
                  deadline: float | None = None) -> None:
     """Best-effort and after the track record, whose decisions it reads: the
-    Congress vs S&P 500 baskets (basket.py), under their own budget and the
-    run's shared deadline. Never raises; skipped on a dry run."""
+    Congress vs S&P 500 and Insiders vs S&P 500 baskets (basket.py) in one
+    step, sharing their price requests, under their own budget and the run's
+    shared deadline. Never raises; skipped on a dry run."""
     if dry_run:
         return
     from . import basket
@@ -216,7 +217,8 @@ def _sync_basket(conn: sqlite3.Connection, config: Config, dry_run: bool = False
         log.exception("basket failed unexpectedly")
         try:
             conn.rollback()
-            db.set_state(conn, basket.STATE_STATUS, f"error: {exc}"[:300])
+            for pop in basket.POPULATIONS:
+                db.set_state(conn, pop.state_status, f"error: {exc}"[:300])
             conn.commit()
         except Exception:
             log.exception("could not record the basket failure")

@@ -53,6 +53,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     section("/insiders", 0.8),
     section("/rankings", 0.8),
     section("/rankings?view=index", 0.7),
+    section("/rankings?view=insider-index", 0.5),
     section("/rankings?view=active", 0.6),
     section("/rankings?view=late", 0.7),
     section("/rankings?view=trends", 0.6),

@@ -118,3 +118,32 @@ test("the endpoint answers in either state, and refuses an unknown sampling", as
   const bad = await buildCongressIndex("https://x.test", new URLSearchParams({ series: "hourly" }));
   assert.equal(bad.status, 400);
 });
+
+test("the insider index is the same body under its own name, never Congress's", async () => {
+  const { basketIndexJson, buildInsiderIndex } = await import("./api-v1.ts");
+  const { getBasket } = await import("./basket-queries.ts");
+  assert.deepEqual(basketIndexJson({ available: false }, "daily", "insiders"), { dataset: "insiders", available: false });
+  const days = [DAY("2026-09-15", 100), DAY("2026-10-01", 97)];
+  const model = {
+    hold_sessions: 90,
+    min_constituents: 20,
+    start_date: "2026-09-15",
+    through: "2026-10-01",
+    provisional_after: "2026-09-24",
+    decisions_bought: 10,
+    decisions_sold: 30,
+    min_entry_close: 1,
+    decisions_under_floor: 2,
+  };
+  const body = basketIndexJson({ available: true, model, days }, "daily", "insiders");
+  assert.ok(body.available);
+  assert.equal(body.dataset, "insiders");
+  assert.match(body.measure, /never combine it with the congressional index/);
+  assert.match(body.rule.provisional_note, /two business days/);
+  const res = await buildInsiderIndex("https://x.test", new URLSearchParams({ series: "none" }));
+  assert.equal(res.status, 200);
+  const data = (res.body as { data: { dataset: string; available: boolean }; meta: { page: string } });
+  assert.equal(data.data.dataset, "insiders");
+  assert.equal(data.data.available, (await getBasket("insiders")).available);
+  assert.equal(data.meta.page, "https://x.test/rankings?view=insider-index");
+});

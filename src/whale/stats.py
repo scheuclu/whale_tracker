@@ -1304,6 +1304,10 @@ BASKET_MIN_CONSTITUENTS = 20
 # Trade-clock sessions newer than this many days are provisional: trades made
 # then may still be filed (the STOCK Act's 45-day deadline).
 BASKET_PROVISIONAL_DAYS = 45
+# The insiders' equivalent: Form 4 is due in two business days, so a week
+# covers the deadline with a weekend and a holiday. A filing later than that
+# revises an older session, as a late filing does.
+BASKET_INSIDER_PROVISIONAL_DAYS = 7
 # A stock enters only if it closed at or above this on its entry session. An
 # equal-weight average gives a sub-dollar quote the same say as Microsoft,
 # and those quotes are where the source's bad data lives: MICR "moved"

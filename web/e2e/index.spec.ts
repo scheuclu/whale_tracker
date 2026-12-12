@@ -79,3 +79,28 @@ test("the index has its own share card, its API and, once computed, a door on th
   await expect(tile).toContainText("Stocks bought");
   await expect(tile).toContainText("not anyone’s portfolio");
 });
+
+test("Insiders vs S&P 500 is its own page, one switch away, never on Congress's chart", async ({ page, request }) => {
+  await visit(page, "/rankings?view=index");
+  await page.getByRole("link", { name: "Corporate insiders" }).click();
+  await expect(page).toHaveURL(/\/rankings\?view=insider-index$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Insiders vs S&P 500" })).toBeVisible();
+  // The Rankings nav still marks the index.
+  await expect(page.getByRole("navigation", { name: "Rankings" }).getByRole("link", { name: "vs S&P 500" })).toHaveAttribute(
+    "aria-current",
+    "page"
+  );
+  const og = await page.locator('meta[property="og:image"]').getAttribute("content");
+  expect(og).toMatch(/\/cards\/insider-index\/opengraph-image/);
+  const api = await request.get("/api/v1/insider-index?series=none");
+  expect(api.status()).toBe(200);
+  const body = (await api.json()) as { data: { dataset: string; available: boolean } };
+  expect(body.data.dataset).toBe("insiders");
+  if (!body.data.available) {
+    await expect(page.getByText("The insider index is being computed")).toBeVisible();
+    return;
+  }
+  await expect(page.locator("[data-index-population]")).toHaveAttribute("data-index-population", "insiders");
+  await expect(page.getByText("Never mixed with Congress.")).toBeAttached();
+  await expect(page.locator("main")).not.toContainText(/members of Congress bought/);
+});

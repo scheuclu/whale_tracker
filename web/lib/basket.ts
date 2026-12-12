@@ -7,6 +7,8 @@
  */
 
 export type BasketClock = "trade" | "disclosure";
+/** Whose decisions: members of Congress or corporate insiders. Never one line. */
+export type BasketPopulation = "congress" | "insiders";
 
 /** One session of the published line; every level is rebased to 100 at the start. */
 export type BasketDay = {
