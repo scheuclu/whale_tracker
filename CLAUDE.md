@@ -545,6 +545,16 @@ parser stays faithful to the PDF and the UI flags the row rather than
   that contradicts the filing date drops the line to "Filed Dec 2", never a
   negative delay. A post must fit X's weighted 280 (links 23, wide characters
   2): the largest lines are kept and the rest counted.
+- **A post about one filing links that filing**, not the top of the page:
+  `#filing-<id>` (House/Senate document id, Form 4 accession number) on the
+  member's, the stock's or the insider's page (`xpost._filing_fragment`,
+  mirrored by `filingAnchor` in `web/lib/format.ts`). Every trade row
+  carries `data-filing`; `web/app/filing-focus.tsx` marks the filing's rows
+  and scrolls to the first. A fragment on purpose: a query parameter would
+  be a second CDN key and canonical for the same page. Clusters and insider
+  bursts are several filings and keep the page (`#insiders`). The lists
+  show only the newest 300 / 200 rows, so a catch-up filing of old trades
+  can fall outside them: then nothing is marked.
 - Insider names: EDGAR files people surname first and in capitals. A
   person's name (an officer or director) is turned to first-last only in
   the unambiguous shapes (`Zapico David A`, `Yetimoglu John`, with Jr./III);
