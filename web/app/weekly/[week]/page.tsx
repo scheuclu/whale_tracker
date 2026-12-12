@@ -13,6 +13,7 @@ import { PAGE_STACK, PageHeader, Quiet } from "../../page-header";
 import { ShareControl } from "../../share-control";
 import { loadWeek, type LoadedWeek } from "../load";
 import { CopyQuote } from "../weekly-client";
+import { IndexWeek } from "../index-week";
 import { ClusterList, FilingList, IssuerList, LargestTrades, QuoteTile, TickerList, WeekNav, WeekStatus } from "../weekly-ui";
 
 export const dynamic = "force-dynamic";
@@ -174,6 +175,8 @@ export default async function WeekPage(props: Props) {
           <Quiet>No congressional cluster alert went out this week.</Quiet>
         )}
       </section>
+
+      <IndexWeek start={start} />
 
       <InsiderWeek w={w} />
 

@@ -26,6 +26,7 @@ export const PAGES: PageCase[] = [
   { path: "/rankings" },
   { path: "/rankings?h=30", canonical: "/rankings" },
   { path: "/rankings?view=index" },
+  { path: "/rankings?view=insider-index" },
   { path: "/rankings?view=insiders" },
   { path: "/rankings?view=active" },
   { path: "/rankings?view=late" },

@@ -26,7 +26,7 @@ import {
   type ParamSpec,
 } from "./api-format";
 import { getCoverage, getDataAsOf, getMemberByBioguide } from "./api-queries";
-import { BASKET_BASE, monthlySessions, type BasketDay } from "./basket";
+import { BASKET_BASE, monthlySessions, type BasketDay, type BasketPopulation } from "./basket";
 import { getBasket, type Basket } from "./basket-queries";
 import { parseTransactionFilters } from "./feed-filters";
 import { insiderIssuerHref, memberHref, tickerHref } from "./format";
@@ -113,6 +113,9 @@ export const PARAMS = {
   insiders: { limit: LIMIT },
   track: { horizon: { kind: "enum", values: ALL_TRACK_HORIZONS.map(String), default: String(DEFAULT_TRACK_HORIZON) } },
   congress_index: {
+    series: { kind: "enum", values: ["daily", "monthly", "none"], default: "daily" },
+  },
+  insider_index: {
     series: { kind: "enum", values: ["daily", "monthly", "none"], default: "daily" },
   },
   index: {},
@@ -748,6 +751,15 @@ export const INDEX_MEASURE =
   "enters it and every decision counts once. The sold index is the stocks themselves, not a short. Not investment " +
   "advice; a disclosed trade is not evidence of wrongdoing.";
 
+/** The insiders' index: the same rule over Form 4 decisions, never combined with Congress. */
+export const INSIDER_INDEX_MEASURE =
+  "Equal-weight index of the stocks in corporate insiders' track-record decisions (one Form 4's buys or sells of one " +
+  "stock by its primary reporting owner): each decision's stock enters at one close and leaves 90 trading days later, " +
+  "and the index moves by the plain average of its stocks' daily close-to-close moves. 100 at start_date. The stocks' " +
+  "move, not any insider's portfolio, return or profit: no value enters it and every decision counts once. The sold " +
+  "index is the stocks themselves, not a short. A separate dataset: never combine it with the congressional index. " +
+  "Not investment advice.";
+
 const r1 = (v: number) => Math.round(v * 10) / 10;
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
@@ -770,17 +782,17 @@ function indexDayJson(d: BasketDay, provisionalAfter: string) {
 
 export type IndexSeries = "daily" | "monthly" | "none";
 
-/** The endpoint's `data`, from the page's own query result. Pure, for the tests. */
-export function congressIndexJson(basket: Basket, series: IndexSeries = "daily") {
-  if (!basket.available) return { dataset: "congress" as const, available: false as const };
+/** Either endpoint's `data`, from the page's own query result. Pure, for the tests. */
+export function basketIndexJson(basket: Basket, series: IndexSeries = "daily", population: BasketPopulation = "congress") {
+  if (!basket.available) return { dataset: population, available: false as const };
   const { model, days } = basket;
   const last = days[days.length - 1];
   const rows = series === "none" ? [] : series === "monthly" ? monthlySessions(days) : days;
   return {
-    dataset: "congress" as const,
+    dataset: population,
     available: true as const,
     benchmark: TRACK_BENCHMARK,
-    measure: INDEX_MEASURE,
+    measure: population === "congress" ? INDEX_MEASURE : INSIDER_INDEX_MEASURE,
     rule: {
       hold_trading_days: model.hold_sessions,
       min_stocks_held_to_start: model.min_constituents,
@@ -789,7 +801,8 @@ export function congressIndexJson(basket: Basket, series: IndexSeries = "daily")
       through: model.through,
       provisional_after: model.provisional_after,
       provisional_note:
-        "Trade-date lines after provisional_after can still change: trades made then may not be filed yet. " +
+        `Trade-date lines after provisional_after can still change: trades made then may not be filed yet ` +
+        `(${population === "congress" ? "the STOCK Act allows 45 days" : "a Form 4 is due in two business days"}). ` +
         "The disclosure lines are never revised.",
     },
     decisions: {
@@ -814,25 +827,42 @@ export function congressIndexJson(basket: Basket, series: IndexSeries = "daily")
   };
 }
 
-export async function buildCongressIndex(origin: string, search: URLSearchParams): Promise<ApiResult> {
-  const p = parseParams(search, PARAMS.congress_index);
+/** The Congress endpoint's `data` (kept for callers that name the population). */
+export function congressIndexJson(basket: Basket, series: IndexSeries = "daily") {
+  return basketIndexJson(basket, series, "congress");
+}
+
+async function buildBasketIndex(
+  origin: string,
+  search: URLSearchParams,
+  population: BasketPopulation
+): Promise<ApiResult> {
+  const p = parseParams(search, population === "congress" ? PARAMS.congress_index : PARAMS.insider_index);
   if (p.errors.length) return badRequest(origin, p.errors);
   return guard(origin, async () => {
-    const [basket, asOf] = await Promise.all([getBasket(), getDataAsOf()]);
+    const [basket, asOf] = await Promise.all([getBasket(population), getDataAsOf()]);
+    const name = population === "congress" ? "Congress vs S&P 500" : "Insiders vs S&P 500";
     const notices = [
       ...p.notices,
-      ...(basket.available ? [] : ["The Congress vs S&P 500 index is being computed by the pipeline; no levels yet."]),
+      ...(basket.available ? [] : [`The ${name} index is being computed by the pipeline; no levels yet.`]),
     ];
     return {
       status: 200,
       body: {
-        data: congressIndexJson(basket, (p.values.series as IndexSeries | undefined) ?? "daily"),
+        data: basketIndexJson(basket, (p.values.series as IndexSeries | undefined) ?? "daily", population),
         meta: meta(origin, asOf, {
           ...(notices.length ? { notices } : {}),
-          page: absolute(origin, "/rankings?view=index"),
+          page: absolute(origin, population === "congress" ? "/rankings?view=index" : "/rankings?view=insider-index"),
         }),
       },
     };
   });
 }
 
+export async function buildCongressIndex(origin: string, search: URLSearchParams): Promise<ApiResult> {
+  return buildBasketIndex(origin, search, "congress");
+}
+
+export async function buildInsiderIndex(origin: string, search: URLSearchParams): Promise<ApiResult> {
+  return buildBasketIndex(origin, search, "insiders");
+}

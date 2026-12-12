@@ -128,14 +128,16 @@ def main(argv: list[str] | None = None) -> int:
 
     p_basket = sub.add_parser(
         "basket",
-        help="update the Congress vs S&P 500 baskets: an index of the stocks members "
-             "bought and sold, from the track-record decisions (resumable)")
+        help="update the Congress vs S&P 500 and Insiders vs S&P 500 baskets: indexes of "
+             "the stocks bought and sold, from the track-record decisions (resumable)")
     p_basket.add_argument("--budget-seconds", type=float, default=0,
                           help="stop fetching after this long; the next run continues "
                                "(default 0 = until done)")
     p_basket.add_argument("--rebuild", action="store_true",
                           help="forget what was added and start from the decisions again "
-                               "(after a rule change; ~1,200 requests)")
+                               "(after a rule change)")
+    p_basket.add_argument("--only", choices=("congress", "insiders"), default=None,
+                          help="one population's baskets (default: both, sharing requests)")
 
     p_ins = sub.add_parser("insiders", help="issuer leaderboard for insider trades")
     p_ins.add_argument("--since", type=_parse_since, default=None, metavar="30d")
@@ -355,9 +357,10 @@ def main(argv: list[str] | None = None) -> int:
 
         conn = db.connect(config.db_path)
         try:
+            pops = tuple(p for p in basket.POPULATIONS if args.only in (None, p.name))
             if args.rebuild:
-                basket.reset(conn)
-            result = basket.sync(conn, config, budget_seconds=args.budget_seconds)
+                basket.reset(conn, pops)
+            result = basket.sync(conn, config, budget_seconds=args.budget_seconds, populations=pops)
         finally:
             conn.close()
         print(f"basket: {result.summary()}")
@@ -374,6 +377,14 @@ def main(argv: list[str] | None = None) -> int:
                 for alert_id, kind, text in xpost.preview(conn, config, args.preview):
                     print(f"\n── alert {alert_id} ({kind}) · {xpost.weighted_length(text)}/280")
                     print(text)
+                # The weekly index post for the latest week the line covers,
+                # posted or not.
+                monday = xpost.latest_index_week(conn)
+                if monday is not None:
+                    text = xpost.compose_index(conn, config, monday)
+                    if text:
+                        print(f"\n── weekly index, week of {monday} · {xpost.weighted_length(text)}/280")
+                        print(text)
                 return 0
             if not config.x.enabled and not args.dry_run:
                 print("x.enabled is false in config.yaml; nothing posted (use --dry-run or --preview)")

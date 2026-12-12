@@ -47,7 +47,11 @@ export async function InsiderTrackView({ horizon, nav }: { horizon: TrackHorizon
       subtitle={
         <>
           How each insider&apos;s company stock moved after they traded it, against the S&amp;P 500. A ranking of its
-          own, never mixed with the members&apos;.
+          own, never mixed with the members&apos;. All their trades as one index:{" "}
+          <a href="/rankings?view=insider-index" className="underline decoration-border-strong underline-offset-[3px] hover:text-foreground">
+            Insiders vs S&amp;P 500
+          </a>
+          .
         </>
       }
       aside={

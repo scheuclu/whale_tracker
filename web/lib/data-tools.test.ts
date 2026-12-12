@@ -116,6 +116,13 @@ describe("data tools: results (committed database)", () => {
     assert.equal((await tool("get_congress_index").run({ horizon: "90" }, CTX)).ok, false);
   });
 
+  it("get_insider_index is its own tool over its own dataset", async () => {
+    const out = await tool("get_insider_index").run({}, CTX);
+    assert.ok(out.ok);
+    assert.equal((out.body as { data: { dataset: string } }).data.dataset, "insiders");
+    assert.match(tool("get_insider_index").description, /never combine it/);
+  });
+
   it("get_coverage says what the data covers", async () => {
     const out = await tool("get_coverage").run({}, CTX);
     assert.ok(out.ok);

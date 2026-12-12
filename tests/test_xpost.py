@@ -8,6 +8,8 @@ a failed post is tried again by the next run, and a dry run records nothing.
 
 from datetime import datetime, timedelta, timezone
 
+import re
+
 import httpx
 import pytest
 
@@ -641,3 +643,99 @@ def test_x_settings_are_validated():
 def test_a_fresh_database_has_the_x_posts_table(conn):
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION >= 18
     assert conn.execute("SELECT COUNT(*) FROM x_posts").fetchone()[0] == 0
+
+
+# --- the weekly index post ------------------------------------------------------
+
+
+def test_the_weekly_index_post_says_how_the_stocks_moved_never_what_anyone_made(conn):
+    from datetime import date
+    from tests.test_basket import index_fixture
+
+    index_fixture(conn)
+    text = xpost.compose_index(conn, _config(), date(2026, 12, 7))
+    assert text == (
+        "📊 Congress vs S&P 500, Dec 7–11\n"
+        "Stocks members bought: −0.5%\n"
+        "Stocks they sold: +2.0%\n"
+        "S&P 500: +2.0%\n"
+        "Since Jan 14: bought +1.5%, sold +1.0%, S&P 500 +3.0%.\n"
+        "Equal-weight indexes, by trade date; recent weeks still being filed. Not a portfolio.\n"
+        f"{BASE}/rankings?view=index&utm_source=x")
+    assert xpost.weighted_length(text) <= 280
+    assert not re.search(r"return|profit|alpha|beat", text, re.I)
+
+
+def test_the_weekly_index_is_posted_once_when_its_friday_is_on_the_line(conn):
+    from tests.test_basket import WEEK_LEVELS, index_fixture
+
+    sat = datetime(2026, 12, 12, 15, tzinfo=timezone.utc)
+    assert xpost.sync_index(conn, _config(), send=lambda *a: pytest.fail("no line")) == "nothing due"
+    index_fixture(conn, through="2026-12-09", levels=WEEK_LEVELS[:2])
+    # The line stops on Wednesday: last week's post is the one due, and with no
+    # session before that week on the line it is not ready.
+    assert "not ready" in xpost.sync_index(conn, _config(), send=lambda *a: pytest.fail("not ready"), now=sat)
+    index_fixture(conn)
+    sent = []
+    assert xpost.sync_index(conn, _config(), now=sat,
+                            send=lambda creds, text: sent.append(text) or "1999") == "posted week of 2026-12-07"
+    assert len(sent) == 1 and db.get_state(conn, xpost.INDEX_STATE) == "2026-12-07"
+    assert '"post_id": "1999"' in db.get_state(conn, xpost.INDEX_LAST)
+    assert xpost.sync_index(conn, _config(), now=sat, send=lambda *a: pytest.fail("twice")) == "nothing due"
+
+
+def test_the_weekly_index_dry_run_records_nothing_and_old_weeks_stay_unposted(conn, capsys):
+    from tests.test_basket import index_fixture
+
+    index_fixture(conn)
+    sat = datetime(2026, 12, 12, 15, tzinfo=timezone.utc)
+    assert "previewed" in xpost.sync_index(conn, _config(), dry_run=True, now=sat,
+                                           send=lambda *a: pytest.fail("a dry run posted"))
+    assert "Congress vs S&P 500" in capsys.readouterr().out
+    assert db.get_state(conn, xpost.INDEX_STATE) is None
+    # The pipeline stalled for weeks: that week is old news, never posted.
+    later = datetime(2026, 12, 30, 15, tzinfo=timezone.utc)
+    assert xpost.sync_index(conn, _config(), now=later, send=lambda *a: pytest.fail("old news")) == "nothing due"
+
+
+def test_a_refused_weekly_post_is_not_sent_again_and_a_failed_one_is(conn):
+    from tests.test_basket import index_fixture
+
+    index_fixture(conn)
+    sat = datetime(2026, 12, 12, 15, tzinfo=timezone.utc)
+
+    def fail(status):
+        def send(*a):
+            raise xpost.XError("no", status=status)
+        return send
+
+    assert "failed" in xpost.sync_index(conn, _config(), now=sat, send=fail(503))
+    assert db.get_state(conn, xpost.INDEX_STATE) is None
+    assert "rejected" in xpost.sync_index(conn, _config(), now=sat, send=fail(403))
+    assert db.get_state(conn, xpost.INDEX_STATE) == "2026-12-07"
+
+
+def test_the_pipeline_posts_the_week_only_when_asked_and_not_after_a_stop(conn, monkeypatch):
+    from tests.test_basket import index_fixture
+
+    index_fixture(conn)
+    calls = []
+    monkeypatch.setattr(xpost, "sync_index", lambda *a, **k: calls.append(1) or "ok")
+    monkeypatch.setattr(xpost, "sync", lambda *a, **k: xpost.Result())
+    pipeline._post_to_x(conn, _config())
+    assert calls == []                                       # weekly_index is off by default
+    pipeline._post_to_x(conn, _config(weekly_index=True))
+    assert calls == [1]
+    stopped = xpost.Result()
+    stopped.stopped = "429"
+    monkeypatch.setattr(xpost, "sync", lambda *a, **k: stopped)
+    pipeline._post_to_x(conn, _config(weekly_index=True))
+    assert calls == [1]
+
+
+def test_weekly_index_must_be_a_boolean():
+    assert _parse_x({"weekly_index": True}).weekly_index is True
+    assert _parse_x({}).weekly_index is False
+    with pytest.raises(ConfigError, match="weekly_index"):
+        _parse_x({"weekly_index": "yes"})
+

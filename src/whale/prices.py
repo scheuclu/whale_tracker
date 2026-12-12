@@ -65,6 +65,16 @@ STOOQ_THROTTLE_TEXT = "Exceeded the daily hits limit"
 STOOQ_WALL_TEXT = "requires JavaScript to verify your browser"
 YAHOO_URL = ("https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
              "?period1={p1}&period2={p2}&interval=1d")
+# The same source's multi-symbol endpoint: the chart endpoint's split-adjusted
+# daily closes for up to SPARK_MAX_SYMBOLS symbols per request (compared on
+# 2026-12-12: 1,903 closes over eight tickers, no difference). It takes a
+# range, not dates, and answers ranges past five years with monthly points,
+# so SPARK_RANGES stops at 5y. An unknown symbol is left out of the answer; a
+# request of only unknown symbols is a 404. Used where a step must read many
+# series a day (the Congress vs S&P 500 baskets, basket.py).
+YAHOO_SPARK_URL = "https://query1.finance.yahoo.com/v8/finance/spark"
+SPARK_MAX_SYMBOLS = 20
+SPARK_RANGES = ((28, "1mo"), (88, "3mo"), (178, "6mo"), (360, "1y"), (725, "2y"), (1820, "5y"))
 
 
 class PricesThrottled(Exception):
@@ -150,6 +160,31 @@ def parse_yahoo_chart(payload: dict) -> list[Bar]:
     return [Bar(d, c) for d, c in sorted(by_day.items())]
 
 
+def spark_range(start: date, today: date) -> str | None:
+    """The shortest spark range reaching back to `start`, or None past 5y."""
+    days = (today - start).days
+    return next((name for limit, name in SPARK_RANGES if days <= limit), None)
+
+
+def parse_yahoo_spark(payload: dict) -> dict[str, list[Bar]]:
+    """Yahoo's `v8/finance/spark` JSON: {symbol: {timestamp: [...], close: [...]}}.
+
+    Timestamps are the session's open; its New York date is the session's
+    date. A null or non-positive close is skipped, as in the chart parser.
+    """
+    out: dict[str, list[Bar]] = {}
+    for symbol, entry in (payload or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        by_day: dict[str, float] = {}
+        for stamp, close in zip(entry.get("timestamp") or [], entry.get("close") or []):
+            if close is None or close <= 0:
+                continue
+            by_day[datetime.fromtimestamp(int(stamp), EASTERN).date().isoformat()] = float(close)
+        out[symbol] = [Bar(d, c) for d, c in sorted(by_day.items())]
+    return out
+
+
 def final_through(now: datetime) -> str:
     """The last New York session date whose close is final at `now`.
 
@@ -199,6 +234,45 @@ class PriceClient:
         if self.source == "stooq":
             return self._fetch_stooq(ticker, start, end)
         return self._fetch_yahoo(ticker, start, end)
+
+    def fetch_many(self, tickers: list[str], start: date, end: date) -> dict[str, list[Bar]]:
+        """Daily closes from `start` to `end` for every ticker, in one request
+        per SPARK_MAX_SYMBOLS on Yahoo (`end` is today: the spark endpoint
+        counts its range back from now). A ticker the source does not know,
+        or one no symbol list can carry, maps to []. Stooq has no such
+        endpoint, and a start past five years has no daily spark range: both
+        go one request per ticker. Throttles and walls raise, as in `fetch`.
+        """
+        rng = spark_range(start, end) if self.source == "yahoo" else None
+        if rng is None:
+            return {t: self.fetch(t, start, end) for t in tickers}
+        out: dict[str, list[Bar]] = {}
+        for i in range(0, len(tickers), SPARK_MAX_SYMBOLS):
+            symbols: dict[str, list[str]] = {}
+            for t in tickers[i:i + SPARK_MAX_SYMBOLS]:
+                sym = yahoo_symbol(t)
+                if not sym or "," in sym or " " in sym:
+                    out[t] = []
+                    continue
+                symbols.setdefault(sym, []).append(t)
+            if not symbols:
+                continue
+            self._pace()
+            resp = self._http.get(YAHOO_SPARK_URL, params={"symbols": ",".join(symbols),
+                                                           "range": rng, "interval": "1d"})
+            if resp.status_code == 429:
+                raise PricesThrottled("Yahoo answered 429 Too Many Requests (spark)")
+            if resp.status_code == 404:
+                series: dict[str, list[Bar]] = {}
+            else:
+                resp.raise_for_status()
+                series = parse_yahoo_spark(resp.json())
+            lo, hi = start.isoformat(), end.isoformat()
+            for sym, names in symbols.items():
+                bars = [b for b in series.get(sym, []) if lo <= b.date <= hi]
+                for t in names:
+                    out[t] = bars
+        return out
 
     def _fetch_stooq(self, ticker: str, start: date, end: date) -> list[Bar]:
         url = STOOQ_URL.format(symbol=stooq_symbol(ticker), d1=start.strftime("%Y%m%d"),

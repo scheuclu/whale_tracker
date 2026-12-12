@@ -136,6 +136,9 @@ class Digest:
     insider_unpriced: int = 0
     insider_clusters: list[InsiderCluster] = field(default_factory=list)
     insider_buys: list[InsiderBuy] = field(default_factory=list)
+    # Congress vs S&P 500 over the week's sessions (basket.week_moves), when
+    # the line covers the week.
+    index: object | None = None
     # Scans: House paper filings this week, by outcome.
     scans_transcribed: int = 0
     scans_refused: int = 0
@@ -176,7 +179,17 @@ def build(conn: sqlite3.Connection, config: Config, days: int = DEFAULT_DAYS,
     _insiders(conn, config, d, window, today)
     _scans(conn, config, d, since)
     _health(conn, d, since)
+    _index(conn, d)
     return d
+
+
+def _index(conn: sqlite3.Connection, d: Digest) -> None:
+    """The last full week before the digest's day (Monday's digest: the week
+    just ended), on the Congress vs S&P 500 line."""
+    from . import basket
+
+    yesterday = d.today - timedelta(days=1)
+    d.index = basket.week_moves(conn, yesterday - timedelta(days=yesterday.weekday()))
 
 
 def _congress(conn: sqlite3.Connection, config: Config, d: Digest,
@@ -520,6 +533,26 @@ def _links(dashboard_url: str | None) -> str:
                       for label, path in _DASHBOARD_PAGES)
 
 
+def _pct(fraction: float) -> str:
+    v = round(fraction * 100, 1)
+    return "0.0%" if v == 0 else f"{'+' if v > 0 else '−'}{abs(v):.1f}%"
+
+
+def _index_line(w) -> str:
+    """Congress vs S&P 500 over the week's sessions: indexes of the stocks
+    members bought and sold, by trade date. The stocks' move, not a return."""
+    a, b = date.fromisoformat(w.first), date.fromisoformat(w.last)
+    span = f"{a:%b} {a.day}" + ("" if a == b else f"–{b.day}" if a.month == b.month else f"–{b:%b} {b.day}")
+    line = (f"Congress vs S&amp;P 500, {esc(span)}: stocks bought {_pct(w.bought)} · "
+            f"sold {_pct(w.sold)} · S&amp;P 500 {_pct(w.spy)}")
+    notes = []
+    if not w.complete:
+        notes.append(f"through {date.fromisoformat(w.last):%b} {date.fromisoformat(w.last).day}")
+    if w.provisional:
+        notes.append("trade-date lines still being filed")
+    return line + (f" <i>({'; '.join(notes)})</i>" if notes else "")
+
+
 def _render(d: Digest, dashboard_url: str | None, n_tickers: int, n_largest: int,
             n_late: int, n_clusters: int, n_buys: int) -> str:
     span = f"{d.since.isoformat()} → {d.today.isoformat()}"
@@ -553,6 +586,8 @@ def _render(d: Digest, dashboard_url: str | None, n_tickers: int, n_largest: int
     else:
         parts.append(f"Filed past {STOCK_ACT_DEADLINE_DAYS} days: none")
     parts.append(f"Sent: {_sent_text(d)}")
+    if d.index is not None:
+        parts.append(_index_line(d.index))
 
     # --- Insiders. Values are exact and computed, so the label goes on the
     # section once rather than "est." on every figure.
