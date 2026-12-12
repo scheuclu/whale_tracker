@@ -1,3 +1,4 @@
+import { recordChatTopics, topicsOf, type ToolCall } from "@/lib/chat-topics";
 import type { NextRequest } from "next/server";
 import { isSameOrigin } from "@/lib/auth";
 import { authBackend, clearSession, json, sessionEmail } from "@/lib/auth-routes";
@@ -102,6 +103,9 @@ export async function POST(req: NextRequest) {
   const model = config.apiKey ? geminiModel({ apiKey: config.apiKey, model: config.model }) : scriptedModel();
   const tools = dataTools({ defaultRows: CHAT_DEFAULT_ROWS, maxRows: CHAT_MAX_ROWS });
   const usage = newUsage();
+  // What the tools were asked for: reduced to public identifiers before
+  // anything is written (lib/chat-topics.ts), and never logged as is.
+  const calls: ToolCall[] = [];
   const started = Date.now();
   const encoder = new TextEncoder();
 
@@ -136,6 +140,7 @@ export async function POST(req: NextRequest) {
           usage,
           signal: req.signal,
           onEvent: (e: ChatEvent) => send({ type: "tool", name: e.name, label: e.label }),
+          onToolCall: (name, args) => calls.push({ name, args }),
         });
         finish = outcome.finish;
         if (outcome.text) {
@@ -156,6 +161,7 @@ export async function POST(req: NextRequest) {
       }
       await recordChatTokens(auth.backend, id, usage.tokens).catch(() => null);
       send({ type: "done", quota });
+      await recordChatTopics(auth.backend, topicsOf(calls, new Set(tools.map((t) => t.name)))).catch(() => null);
       console.info(
         JSON.stringify({
           event: "chat_message",

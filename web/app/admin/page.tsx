@@ -12,6 +12,8 @@ import { listAllSubscriptions, receivesDigest, type StoredSubscription } from "@
 import { alertsSecret } from "@/lib/subscription-token";
 import { chatConfig } from "@/lib/chat-config";
 import { readChatTotals, type ChatTotals } from "@/lib/chat-usage";
+import { readChatTopics, type TopicsSummary } from "@/lib/chat-topics";
+import { TITLES as TOOL_TITLES } from "@/lib/mcp";
 import { SignInPanel } from "../account-client";
 import { Card, ColumnSeries, SectionTitle, StatTile } from "../charts";
 import { DataTable } from "../data-table";
@@ -109,6 +111,10 @@ export default async function AdminPage() {
   const weeks = s.signupsByWeek.map((w) => ({ ...w, label: weekLabel(w.week) }));
   const chat = chatConfig();
   const chatToday: ChatTotals | null = chat ? await readChatTotals(subscriptionBackend()!).catch(() => null) : null;
+  const topics: TopicsSummary | null = chat ? await readChatTopics(subscriptionBackend()!, TOPIC_DAYS).catch(() => null) : null;
+  const topicNames = topics
+    ? await getFollowNames(topics.members.map(([id]) => id), []).catch(() => ({ members: new Map<string, string>() }))
+    : { members: new Map<string, string>() };
 
   return (
     <div className={PAGE_STACK}>
@@ -155,6 +161,36 @@ export default async function AdminPage() {
           </div>
         )}
       </section>
+
+      {chat ? (
+        <section>
+          <SectionTitle right={<span>last {TOPIC_DAYS} days, all readers</span>}>What the chat looked up</SectionTitle>
+          {!topics ? (
+            <Quiet>The chat&rsquo;s lookups could not be read.</Quiet>
+          ) : topics.messages === 0 ? (
+            <Quiet>No chat message has made a lookup since {shortDate(topics.from)}.</Quiet>
+          ) : (
+            <>
+              <p className="mb-3 pl-1 text-[13px] text-muted-foreground">
+                {plural(topics.messages, "message")} made lookups since {shortDate(topics.from)}. Counted across every
+                reader, by day: which tools ran and which public members and tickers they named. No question, answer,
+                search words or account is recorded (lib/chat-topics.ts).
+              </p>
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4" data-admin-chat-topics>
+                <LookupList title="Lookups" rows={topics.tools} label={(id) => TOOL_TITLES[id] ?? id} />
+                <LookupList
+                  title="Members"
+                  rows={topics.members}
+                  href={(id) => memberHref(topicNames.members.get(id) ?? id, id)}
+                  label={(id) => topicNames.members.get(id) ?? id}
+                />
+                <LookupList title="Tickers" rows={topics.tickers} href={tickerHref} label={(id) => id} mono />
+                <LookupList title="Insider issuers" rows={topics.issuers} href={(id) => `${tickerHref(id)}#insiders`} label={(id) => id} mono />
+              </div>
+            </>
+          )}
+        </section>
+      ) : null}
 
       {unreadable > 0 ? (
         <StatusNote tone="error" as="p" className="text-[14px] text-foreground">
@@ -224,6 +260,47 @@ function weekLabel(iso: string): string {
 }
 
 const TOP = 10;
+/** Days of chat lookups the admin page sums. */
+const TOPIC_DAYS = 30;
+
+function LookupList({
+  title,
+  rows,
+  href,
+  label,
+  mono = false,
+}: {
+  title: string;
+  rows: [string, number][];
+  href?: (id: string) => string;
+  label: (id: string) => string;
+  mono?: boolean;
+}) {
+  const cls = mono ? "truncate font-mono text-[13px]" : "truncate";
+  return (
+    <Card className="space-y-2">
+      <p className="text-[14px] font-semibold text-foreground">{title}</p>
+      {rows.length === 0 ? (
+        <Quiet className="text-[13px]">None.</Quiet>
+      ) : (
+        <ol className="space-y-1 text-[14px]">
+          {rows.slice(0, TOP).map(([id, n]) => (
+            <li key={id} className="flex items-baseline justify-between gap-3">
+              {href ? (
+                <a href={href(id)} className={`${cls} hover:underline`}>
+                  {label(id)}
+                </a>
+              ) : (
+                <span className={cls}>{label(id)}</span>
+              )}
+              <span className="tabular shrink-0 text-[13px] text-muted-foreground">{n.toLocaleString()}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Card>
+  );
+}
 
 function FollowList({
   title,

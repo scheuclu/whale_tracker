@@ -935,6 +935,17 @@ parser stays faithful to the PDF and the UI flags the row rather than
   route, tool loop, quota and page run in CI without a key; CI sets
   `CHAT_DAILY_LIMIT=3` to reach the limit.
 - `/admin` shows today's totals (messages, tokens vs budget, refusals).
+- **What the chat looked up** (`lib/chat-topics.ts`, `/admin`): per UTC day
+  and for every reader together (`chat-topics/<day>.json`, no account key),
+  messages that made lookups, calls per tool, and the bioguide ids and
+  tickers those calls named (Form 4 issuers counted apart). Only arguments
+  that are identifiers by construction are read, and only if they match
+  `BIOGUIDE`/`SYMBOL`: `search_site`'s query and `list_trades`'s member name
+  are the reader's words rephrased and are never written. Recorded after
+  the answer is sent, best effort; deleted after `TOPICS_KEEP_DAYS` (400) by
+  each day's first write. `/privacy#chat` describes it; change them
+  together. Asked for on 2026-12-12 ("are we capturing what they are
+  asking?" — no, by design; this is the agreed middle ground).
 
 ## Data-viz
 

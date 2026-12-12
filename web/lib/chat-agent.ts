@@ -66,6 +66,11 @@ export async function runChat(o: {
   thinkingLevel: string | null;
   usage: ChatUsage;
   onEvent?: (e: ChatEvent) => void;
+  /**
+   * Each tool call that runs, with the model's arguments, for the route's
+   * topic counts (lib/chat-topics.ts). Server-side only: never streamed.
+   */
+  onToolCall?: (name: string, args: Record<string, unknown>) => void;
   signal?: AbortSignal;
 }): Promise<ChatOutcome> {
   const byName = new Map(o.tools.map((t) => [t.name, t]));
@@ -107,6 +112,7 @@ export async function runChat(o: {
           } else {
             o.usage.toolCalls++;
             if (tool) o.onEvent?.({ type: "tool", name: tool.name, label: safeLabel(tool, fc.args) });
+            if (tool) o.onToolCall?.(tool.name, (fc.args && typeof fc.args === "object" ? fc.args : {}) as Record<string, unknown>);
             response = await runTool(tool, fc.name, fc.args, o.ctx);
           }
           return { functionResponse: { ...(fc.id ? { id: fc.id } : {}), name: fc.name, response } } satisfies Part;

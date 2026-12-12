@@ -102,6 +102,11 @@ test.describe("signed in", () => {
     await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(signLoginToken(admin!, SECRET!))}&next=%2Fadmin`);
     await expect(page).toHaveURL(/\/admin$/);
     await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
+    // The chat's lookups, when the chat is on: counts only, never a question.
+    if (await page.locator("[data-admin-chat]").count()) {
+      await expect(page.getByText("What the chat looked up")).toBeVisible();
+      await expect(page.getByText("No question, answer, search words or account is recorded").or(page.getByText(/No chat message has made a lookup/))).toBeVisible();
+    }
     const row = page.locator(`[data-admin-account='${reader}']`);
     await expect(row).toContainText("MSFT");
     await expect(row).toContainText("Gets the digest");
