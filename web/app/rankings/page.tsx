@@ -51,6 +51,7 @@ export async function generateMetadata({ searchParams }: { searchParams: Promise
       description:
         "An equal-weight index of the stocks members of Congress bought, and of the ones they sold, against the S&P 500, from the trade date and from the disclosure. The stocks' move, not anyone's portfolio; not advice.",
       path: INDEX_PATH,
+      card: pageCard("/cards/congress-index", "Congress vs S&P 500: an index of the stocks members of Congress bought and of the ones they sold, against the S&P 500"),
     });
   }
   if (view === "insiders") {

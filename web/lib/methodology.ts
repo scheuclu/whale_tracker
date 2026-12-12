@@ -216,7 +216,7 @@ export const QUOTING_RULES: QuotingRule[] = [
     short:
       "The Congress vs S&P 500 lines are equal-weight indexes of the stocks members bought and of the stocks they sold, each held 90 trading days, beside SPY: the stocks' move, never a member's portfolio, return or profit.",
     body:
-      "The index (`/rankings?view=index`) is built by a rule, not from anyone's account. Every track-record decision " +
+      "The index (`/rankings?view=index`, `/api/v1/congress-index`) is built by a rule, not from anyone's account. Every track-record decision " +
       "(one member, ticker, direction and filing) enters a basket at one close and leaves 90 trading days later; a " +
       "basket's daily move is the plain average of its stocks' close-to-close moves, so every decision counts once and " +
       "no bracket or dollar amount enters it. There are two baskets, the stocks members bought and the stocks they sold " +
@@ -501,6 +501,12 @@ export const API_ENDPOINTS: Endpoint[] = [
     summary:
       "Members ranked by how the stocks they traded moved afterwards against SPY (a stock's move, not a profit), from the trade and from the disclosure, with intervals, hit rates and a luck check. horizon = 30, 90 (default) or 180 trading days.",
     example: "/api/v1/track-record?horizon=90",
+  },
+  {
+    path: "/api/v1/congress-index",
+    summary:
+      "Congress vs S&P 500: an equal-weight index of the stocks members bought and of the stocks they sold, each held 90 trading days, from the trade and from the disclosure, beside SPY (100 at the start). The stocks' move, not a portfolio. series = daily (default), monthly or none.",
+    example: "/api/v1/congress-index?series=monthly",
   },
   { path: "/api/v1/feed.md", summary: "The latest congressional trades and coverage as Markdown.", example: "/api/v1/feed.md" },
 ];

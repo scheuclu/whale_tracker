@@ -107,6 +107,15 @@ describe("data tools: results (committed database)", () => {
     assert.equal(typeof data.members_not_yet_ranked, "number");
   });
 
+  it("get_congress_index returns the index with monthly points, or says it is being computed", async () => {
+    const out = await tool("get_congress_index").run({}, CTX);
+    assert.ok(out.ok);
+    const body = out.body as { data: { available: boolean; series_sampling?: string }; meta: { notices?: string[] } };
+    if (body.data.available) assert.equal(body.data.series_sampling, "monthly");
+    else assert.match((body.meta.notices ?? []).join(" "), /being computed/);
+    assert.equal((await tool("get_congress_index").run({ horizon: "90" }, CTX)).ok, false);
+  });
+
   it("get_coverage says what the data covers", async () => {
     const out = await tool("get_coverage").run({}, CTX);
     assert.ok(out.ok);

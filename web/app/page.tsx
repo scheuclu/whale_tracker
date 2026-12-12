@@ -15,6 +15,7 @@ import { MemberAvatar } from "./avatar";
 import { GroupedList, LIST_FOOT_LINK, ROW_LINK } from "./grouped-list";
 import { LiveRelativeTime } from "./live-relative-time";
 import { RankingCompanions, TrackGlimpse } from "./home-track";
+import { IndexGlimpse } from "./home-index";
 import { AlertsThisWeek } from "./home-alerts";
 import { HeroSignup } from "./hero-signup";
 import { TelegramChannelLink } from "./telegram-channel-link";
@@ -92,6 +93,7 @@ export default async function HomePage() {
       <AlertsThisWeek />
       <div className="space-y-5 sm:space-y-6">
         <TrackGlimpse />
+        <IndexGlimpse />
         <RankingCompanions />
       </div>
       <AsFiled

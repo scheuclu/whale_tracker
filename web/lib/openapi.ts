@@ -325,6 +325,57 @@ export function openApiDocument(origin: string): Schema {
           },
         },
       },
+      "/api/v1/congress-index": {
+        get: {
+          operationId: "getCongressIndex",
+          tags: ["congress"],
+          summary: "Congress vs S&P 500: the stocks members bought and sold, as an index against SPY",
+          description:
+            "An equal-weight index of the stocks in members' track-record decisions, each held 90 trading days, bought and sold apart, " +
+            "from the trade date and from the first close after the filing, beside SPY; every line is 100 at `rule.start_date`. " +
+            "The stocks' move — never a portfolio, a return or a profit, and no dollar amount enters it. Trade-date lines after " +
+            "`rule.provisional_after` can still change as late filings arrive. `available` is false while the pipeline has not computed it yet.",
+          parameters: queryParams(PARAMS.congress_index),
+          responses: {
+            "200": okResponse("Congress vs S&P 500", {
+              type: "object",
+              properties: {
+                dataset: { type: "string", const: "congress" },
+                available: { type: "boolean" },
+                benchmark: { type: "string", const: "SPY" },
+                measure: { type: "string" },
+                rule: {
+                  type: "object",
+                  description: "hold_trading_days, min_stocks_held_to_start, min_entry_close_usd, start_date, through, provisional_after, provisional_note.",
+                },
+                decisions: { type: "object", description: "bought_entered, sold_entered, left_out_under_entry_floor." },
+                latest: {
+                  type: "object",
+                  description:
+                    "date; sp500 {level, move_pct}; bought and sold, each with after_trade and after_disclosure {level, move_pct, vs_sp500_pts, stocks_held}.",
+                },
+                series_sampling: { type: "string", enum: ["daily", "monthly", "none"] },
+                series: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      date: { type: "string" },
+                      sp500: { type: "number" },
+                      bought_after_trade: { type: "number" },
+                      sold_after_trade: { type: "number" },
+                      bought_after_disclosure: { type: "number" },
+                      sold_after_disclosure: { type: "number" },
+                      provisional: { type: "boolean" },
+                    },
+                  },
+                },
+              },
+            }, { page: { type: "string" } }),
+            ...ERRORS,
+          },
+        },
+      },
       "/api/v1/feed.md": {
         get: {
           operationId: "getFeedMarkdown",

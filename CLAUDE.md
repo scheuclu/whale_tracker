@@ -565,6 +565,16 @@ parser stays faithful to the PDF and the UI flags the row rather than
   printed.
 - Audit `check_basket`: INFO the line's span and levels; WARN `basket_stale`
   only when a published line is more than 5 trading days behind.
+- **Surfaces** (decided in #157): the page opens on the trade clock; a
+  home-page tile (`web/app/home-index.tsx`, shown only once the line
+  exists); `/api/v1/congress-index` (`series=daily|monthly|none`, built by
+  `congressIndexJson` from the page's own query, levels rounded, moves and
+  gaps only as differences of stored levels) and the chat/MCP tool
+  `get_congress_index` (monthly points, to fit a tool result); a share card
+  (`app/cards/congress-index`, rendered at build and refreshed hourly like
+  every card, so it shows the line within an hour of the first fill). The
+  endpoint is not `/api/v1/index`: the API root is already the index of
+  endpoints.
 
 ## Public X posts (`x`, `xpost.py`)
 
