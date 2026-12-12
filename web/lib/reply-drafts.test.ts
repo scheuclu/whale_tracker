@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { extractTargets, REPLY_UTM, replyDrafts, replyIntent, X_LIMIT, xLength } from "./reply-drafts.ts";
+import { readFileSync } from "node:fs";
+import { extractTargets, INSIDER_MIN_FILING_USD, REPLY_UTM, replyDrafts, replyIntent, X_LIMIT, xLength } from "./reply-drafts.ts";
 
 /** What no reply may say (CLAUDE.md: a stock's move is never a profit; never accuse). */
 const FORBIDDEN = /\b(profit|profits|returns?|returned|alpha|beat the market|insider trading|corrupt|illegal|crime)\b/i;
@@ -71,4 +72,35 @@ test("nothing recognisable falls back to the index, or to nothing before it exis
     assert.ok(d.url.includes("/rankings?view=index&" + REPLY_UTM));
     assert.match(d.text, /not (anyone's )?a? ?portfolio/);
   }
+});
+
+test("a surname that is also a first name or a word needs the full name or a title", async () => {
+  const bessent = await replyDrafts("Scott Bessent says export controls on $NVDA stay");
+  assert.ok(!bessent.found.some((f) => /Scott/.test(f)), bessent.found.join(", "));
+  const rick = await replyDrafts("Rick Scott and Austin Scott both talked chips today");
+  assert.deepEqual(rick.found.filter((f) => /Scott/.test(f)).sort(), ["Austin Scott", "Rick Scott"]);
+  const titled = await replyDrafts("Sen. Rick Scott disclosed more stock this week");
+  assert.deepEqual(titled.found.filter((f) => /Scott/.test(f)), ["Rick Scott"], "the full name wins over the other Scott");
+  const typed = await replyDrafts("Scott");
+  assert.ok(typed.found.includes("Rick Scott"), "a surname typed alone into the box still finds members");
+  const distinct = await replyDrafts("What is Pelosi buying now");
+  assert.ok(distinct.found.some((f) => /Pelosi/.test(f)), "a distinctive surname alone is enough");
+});
+
+test("a member whose rows are all scanned paper says so, never \"0 tickers\"", async () => {
+  const r = await replyDrafts("Ro Khanna");
+  const activity = r.drafts.find((d) => d.kind === "activity");
+  assert.ok(activity, r.drafts.map((d) => d.kind).join(", "));
+  assert.doesNotMatch(activity.text, /\b0 tickers?\b/);
+  assert.match(activity.text, /scanned paper filings/);
+});
+
+test("an insider draft says it counts filings from the ingestion floor up, and the floor matches config.yaml", async () => {
+  const config = readFileSync(new URL("../../config.yaml", import.meta.url), "utf8");
+  const floor = /^\s*min_trade_usd:\s*(\d+)/m.exec(config);
+  assert.ok(floor, "insiders.min_trade_usd in config.yaml");
+  assert.equal(INSIDER_MIN_FILING_USD, Number(floor[1]));
+  const r = await replyDrafts("$MSFT");
+  const insiders = r.drafts.find((d) => d.kind === "insiders");
+  if (insiders) assert.match(insiders.text, /counting filings of \$50k or more/);
 });

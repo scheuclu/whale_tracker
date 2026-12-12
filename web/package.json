@@ -6,7 +6,8 @@
     "build": "next build",
     "start": "next start",
     "test": "node --test --experimental-strip-types --import ./lib/resolve-ts.mjs lib/*.test.ts",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "reply-scout": "node --experimental-strip-types --no-warnings --import ./lib/resolve-ts.mjs scripts/reply-scout.ts"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.3",

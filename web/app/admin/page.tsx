@@ -16,6 +16,8 @@ import { readChatTopics, type TopicsSummary } from "@/lib/chat-topics";
 import { TITLES as TOOL_TITLES } from "@/lib/mcp";
 import { SignInPanel } from "../account-client";
 import { ReplyDrafts } from "./reply-drafts";
+import { ReplyScout } from "./reply-scout";
+import { readScoutView, type ScoutView } from "@/lib/reply-scout";
 import { Card, ColumnSeries, SectionTitle, StatTile } from "../charts";
 import { DataTable } from "../data-table";
 import { DataError, PAGE_STACK, PageHeader, Quiet } from "../page-header";
@@ -113,6 +115,7 @@ export default async function AdminPage() {
   const chat = chatConfig();
   const chatToday: ChatTotals | null = chat ? await readChatTotals(subscriptionBackend()!).catch(() => null) : null;
   const topics: TopicsSummary | null = chat ? await readChatTopics(subscriptionBackend()!, TOPIC_DAYS).catch(() => null) : null;
+  const scout: ScoutView | null = await readScoutView(subscriptionBackend()!).catch(() => null);
   const topicNames = topics
     ? await getFollowNames(topics.members.map(([id]) => id), []).catch(() => ({ members: new Map<string, string>() }))
     : { members: new Map<string, string>() };
@@ -142,6 +145,13 @@ export default async function AdminPage() {
           </div>
         </div>
       </PageHeader>
+
+      <section aria-labelledby="reply-scout-title" id="reply-scout" className="scroll-mt-24">
+        <SectionTitle right={<span>found every other day · you post them yourself</span>}>
+          <span id="reply-scout-title">Reply suggestions for X</span>
+        </SectionTitle>
+        {scout ? <ReplyScout view={scout} /> : <Quiet>The reply scout&rsquo;s store could not be read.</Quiet>}
+      </section>
 
       <section aria-labelledby="reply-drafts-title">
         <SectionTitle right={<span>you post them yourself</span>}>

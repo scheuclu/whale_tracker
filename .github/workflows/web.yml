@@ -85,7 +85,8 @@ jobs:
       # (lib/subscription-blob.ts), which only the first two variables switch
       # on; ADMIN_EMAILS lets one test open /admin. The chat test answers with
       # a scripted model instead of Gemini (lib/chat-gemini.ts) and runs out
-      # of a three-message day.
+      # of a three-message day. The reply scout shows a seeded run
+      # (lib/reply-scout.ts), since CI has no X, model or Blob token.
       - name: End-to-end tests
         run: npm run test:e2e
         env:
@@ -94,6 +95,7 @@ jobs:
           ADMIN_EMAILS: e2e-admin@example.com
           WHALE_TEST_FAKE_CHAT: "1"
           CHAT_DAILY_LIMIT: "3"
+          WHALE_TEST_FAKE_SCOUT: "1"
 
       - name: Upload Playwright report and traces
         if: failure()

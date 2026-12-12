@@ -131,20 +131,62 @@ export function replyIntent(text: string, postId: string | null): string {
 
 type Member = { name: string; bioguide: string | null };
 
-/** Members with counted trades whose surname appears in the text, most active first. */
-async function membersBySurname(names: string[]): Promise<Member[]> {
+/**
+ * Surnames that are also first names, common names or words: "Scott
+ * Bessent" is not Senator Scott, "Johnson & Johnson" no member, a
+ * sentence's "Self-made" not Rep. Self. A member with one of these is
+ * matched only by full name ("Rick Scott") or a title ("Sen. Scott"),
+ * unless the surname is all that was typed. The scout's member searches
+ * use the same list (lib/reply-scout-run.ts).
+ */
+export const AMBIGUOUS_SURNAMES = new Set(
+  (
+    "smith johnson williams brown jones garcia miller davis rodriguez martinez hernandez lopez gonzalez wilson anderson " +
+    "thomas taylor moore jackson martin lee perez thompson white harris sanchez clark ramirez lewis robinson walker young " +
+    "allen king wright scott torres nguyen hill flores green adams nelson baker hall rivera campbell mitchell carter " +
+    "roberts rogers cook morgan bell murphy bailey cooper reed kelly howard ward cox collins stewart morris price long " +
+    "hunt james gray fox wood rose case self mann banks bishop bush evans graves hudson justice kean lucas luna moran " +
+    "nunn owens ross stevens steel turner wagner webster crane guest jacobs joyce knott lamb larsen levin mace mills " +
+    "norman perry porter riley salazar strong vance weber wild golden frost cole kim chu craig dean grant austin russell " +
+    "wesley warren sherman schiff fry burns doggett pappas pocan neal"
+  ).split(/\s+/)
+);
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TITLE = "(?:Sen\\.?|Senator|Rep\\.?|Representative|Congressman|Congresswoman|Speaker|Leader)";
+
+/**
+ * Members with counted trades whose surname appears in the text, most active
+ * first. An ambiguous surname needs the full name or a title; where the text
+ * names one member in full, others of the same surname are left out.
+ */
+async function membersBySurname(names: string[], prose: string, single: boolean): Promise<Member[]> {
   if (!names.length) return [];
   const db = await getDb();
   const lower = names.slice(0, 40).map((n) => n.toLowerCase());
   const rows = db
     .prepare(
-      `SELECT p.full_name AS name, p.bioguide_id AS bioguide, COUNT(t.id) AS n
+      `SELECT p.full_name AS name, p.bioguide_id AS bioguide, p.first AS first, p.last AS last, COUNT(t.id) AS n
        FROM politicians p JOIN transactions t ON t.politician_id = p.id
        WHERE lower(p.last) IN (${lower.map(() => "?").join(",")})
-       GROUP BY p.id ORDER BY n DESC LIMIT ?`
+       GROUP BY p.id ORDER BY n DESC`
     )
-    .all(...lower, MAX_MEMBERS) as { name: string; bioguide: string | null }[];
-  return rows.map((r) => ({ name: r.name, bioguide: r.bioguide }));
+    .all(...lower) as { name: string; bioguide: string | null; first: string | null; last: string }[];
+  const named = (r: (typeof rows)[number]) => {
+    const firsts = [r.first, r.name.split(/\s+/)[0]].filter((f): f is string => !!f).map(escapeRe);
+    const last = escapeRe(r.last);
+    return (
+      new RegExp(`\\b(?:${firsts.join("|")})\\s+(?:[A-Z]\\.\\s+)?${last}\\b`).test(prose) ||
+      new RegExp(`\\b${TITLE}\\s+${last}\\b`).test(prose)
+    );
+  };
+  const kept = rows.filter((r) => {
+    if (named(r)) return true;
+    // Another member of this surname is named in full: that one is meant.
+    if (rows.some((o) => o !== r && o.last.toLowerCase() === r.last.toLowerCase() && named(o))) return false;
+    return single || !AMBIGUOUS_SURNAMES.has(r.last.toLowerCase());
+  });
+  return kept.slice(0, MAX_MEMBERS).map((r) => ({ name: r.name, bioguide: r.bioguide }));
 }
 
 /* --------------------------------------------------------------- the words */
@@ -184,6 +226,13 @@ function tradeAmount(r: Pick<TransactionRow, "amount_min_cents" | "amount_max_ce
 /* --------------------------------------------------------------- the drafts */
 
 const WINDOW_DAYS = 90;
+/**
+ * Form 4 filings are kept only when their open-market rows reach this in one
+ * direction (`insiders.min_trade_usd` in config.yaml; a test reads it), so an
+ * insider count is of those filings: smaller trades are not recorded, and a
+ * draft must not read as if none happened.
+ */
+export const INSIDER_MIN_FILING_USD = 50_000;
 
 async function tickerDrafts(symbol: string): Promise<ReplyDraft[]> {
   const out: ReplyDraft[] = [];
@@ -230,6 +279,7 @@ async function tickerDrafts(symbol: string): Promise<ReplyDraft[]> {
     const bought = value(insiders.buy_value, insiders.unpriced_buys, insiders.buys);
     const sold = value(insiders.sell_value, insiders.unpriced_sells, insiders.sells);
     const values = [bought ? `${bought} bought` : null, sold ? `${sold} sold` : null].filter(Boolean).join(", ");
+    const floor = usd(INSIDER_MIN_FILING_USD * 100); // usd() takes cents
     const issuer = insiders.issuer_name?.replace(/\s*\/[A-Z]*\/?\s*$/i, "").trim() || symbol;
     const trades = [
       insiders.buys ? plural(insiders.buys, "open-market buy") : null,
@@ -239,8 +289,8 @@ async function tickerDrafts(symbol: string): Promise<ReplyDraft[]> {
       .join(" and ");
     out.push(
       fit(tag, "insiders", [
-        `${issuer} insiders filed ${trades} on SEC Form 4 in the last ${WINDOW_DAYS} days${values ? ` (${values}; shares × reported price)` : ""}. Company insiders, not Congress: counted apart.`,
-        `${issuer} insiders filed ${trades} on SEC Form 4 in the last ${WINDOW_DAYS} days${values ? ` (${values}; shares × reported price)` : ""}.`,
+        `${issuer} insiders filed ${trades} on SEC Form 4 in the last ${WINDOW_DAYS} days${values ? ` (${values}; shares × reported price)` : ""}, counting filings of ${floor} or more. Company insiders, not Congress: counted apart.`,
+        `${issuer} insiders filed ${trades} on SEC Form 4 in the last ${WINDOW_DAYS} days${values ? ` (${values}; shares × reported price)` : ""}, counting filings of ${floor} or more.`,
       ], `${path}#insiders`)!
     );
   }
@@ -260,10 +310,14 @@ async function memberDrafts(m: Member): Promise<ReplyDraft[]> {
   const priced = detail.trades - detail.transcribed;
   const amount = priced > 0 ? `, ${range(detail.volume_min, detail.volume_max)} disclosed in all` : "";
   const since = detail.first_tx_date ? ` since ${day(detail.first_tx_date)}, ${detail.first_tx_date.slice(0, 4)}` : "";
+  const inTickers = detail.tickers > 0 ? ` in ${plural(detail.tickers, "ticker")}` : "";
+  // Rows read from scanned paper filings have no total, no ticker and no measured date: say so rather than "0 tickers".
+  const scanned =
+    priced === 0 ? `, all read from scanned paper filings (no amounts totalled)` : "";
   out.push(
     fit(who, "activity", [
-      `${who} has disclosed ${plural(detail.trades, "trade")} in ${plural(detail.tickers, "ticker")}${since}: ${plural(detail.buys, "buy")}, ${plural(detail.sells, "sell")}${amount}. Every one, as filed:`,
-      `${who}: ${plural(detail.trades, "disclosed trade")}${since}, ${plural(detail.buys, "buy")} and ${plural(detail.sells, "sell")}${amount}.`,
+      `${who} has disclosed ${plural(detail.trades, "trade")}${inTickers}${since}: ${plural(detail.buys, "buy")}, ${plural(detail.sells, "sell")}${amount}${scanned}. Every one, as filed:`,
+      `${who}: ${plural(detail.trades, "disclosed trade")}${since}, ${plural(detail.buys, "buy")} and ${plural(detail.sells, "sell")}${amount}${scanned}.`,
     ], path)!
   );
   const r = latest[0];
@@ -331,7 +385,8 @@ export async function replyDrafts(input: string): Promise<ReplyDraftResult> {
     const m = await getMemberByBioguide(id);
     if (m && members.length < MAX_MEMBERS) members.push({ name: m.member_name, bioguide: m.bioguide_id });
   }
-  for (const m of await membersBySurname(targets.lastNames)) {
+  const prose = input.slice(0, 2000).replace(/https?:\/\/\S+/g, " ");
+  for (const m of await membersBySurname(targets.lastNames, prose, !/\s/.test(input.trim()))) {
     if (members.length < MAX_MEMBERS && !members.some((x) => x.name === m.name)) members.push(m);
   }
   const drafts = [

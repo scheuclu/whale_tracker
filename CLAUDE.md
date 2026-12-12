@@ -695,6 +695,61 @@ parser stays faithful to the PDF and the UI flags the row rather than
   surnames in the roster and the post id, then dropped: never stored or
   logged. Drafts follow the range, insider-value and wording rules and fit
   X's weighted 280 (`xLength` mirrors `xpost.weighted_length`).
+- **The reply scout** (`.github/workflows/reply-scout.yml`,
+  `web/lib/reply-scout*.ts`, `web/scripts/reply-scout.ts`; asked for on
+  2026-12-12: "run in CI, explore interesting posts, present possible
+  replies in the admin window, every other day, and permanently store
+  interesting accounts to check again"). Scheduled daily, it runs only 40
+  hours after the last stored run (`MIN_HOURS_BETWEEN_RUNS`), so a dropped
+  schedule shifts it a day; dispatch with `force` to run now. A run reads
+  recent X posts (app-only bearer, recent search, one page per query, at
+  most `--max-posts` (100) posts, since the last run and ≤ 48 h old): the
+  **listed accounts first** (`from:` batches within X's 512 characters,
+  filtered to the subject, since they post about everything and every
+  returned post is billed), then topic searches built from the database
+  (members with the most trades in recent filings, the tickers most members
+  traded, `min_likes:`). Each candidate (unseen, open to replies, English,
+  two per author, most engaged first, a listed account's posts ×1.5) is
+  grounded by `replyDrafts` on its text and link; **one Gemini call**
+  (`reply-scout-model.ts`, REST like the chat, `gemini-3.8-flash` at high
+  thinking, JSON in a response schema, `QUOTING_RULES` embedded, strangers'
+  text fenced as data) picks at most six posts, writes each reply and says
+  which authors to keep checking. It uses the pipeline's `GEMINI_API_KEY`
+  (already a repository secret; one call every other day outside the poll
+  job cannot eat the scans' rate limit, the reason the chat has its own
+  key). The prompt also says the facts are what the site recorded, not
+  everything that happened: never "correct" a poster from their absence.
+  **The model writes the words, never the figures**: `checkReply` refuses a reply with a figure
+  the post's drafts do not contain (so a range cannot be rounded or
+  collapsed), a link that is not one of them, a link/mention/hashtag of its
+  own, a second cashtag or one the facts do not name, a forbidden word
+  (`FORBIDDEN`: profit/returns/alpha/outperform/beat the market, insider
+  trading/corrupt/illegal/crime/scam/rigged, buy/sell advice), or past 280
+  with the link; the data draft then stands in and the reason is shown.
+  Without `GEMINI_API_KEY`, or when the call fails, the run still works:
+  the most engaged posts that name something, each with a data draft not
+  yet used that run, and no new accounts.
+  **The list is permanent** (`reply-scout/accounts.json`): the scout adds
+  an author the model would follow with ≥ 2,000 followers up to 60 accounts,
+  /admin adds and removes by hand, and a removed handle (`removed`) is never
+  added back by the scout. (The scout adds an author the model would
+  follow.) Runs are `reply-scout/runs/<at>.json`, the last
+  10 kept; /admin shows the newest (dismiss/restore). All in the private
+  Blob store (`BLOB_READ_WRITE_TOKEN` in GitHub secrets, the one secret
+  the scout added), never in the
+  repository: it is public, and so is the CI log, which prints counts only
+  (never a handle or a post; X's error detail can quote the query, so only
+  its status and title are kept). Cost per run: X bills $0.005 a post and
+  $0.01 an author returned (once per UTC day), so ~$1–1.50 for 100 posts
+  (authors cost more than posts), plus a few cents of Gemini; the run
+  stores its estimate. Insider drafts say they count Form 4 filings of
+  `INSIDER_MIN_FILING_USD` ($50k, `insiders.min_trade_usd`, a test reads
+  config.yaml) or more, so no draft reads as if smaller trades did not
+  happen. Member matching in `replyDrafts` needs the full name or a title
+  for a surname in `AMBIGUOUS_SURNAMES` ("Scott Bessent" is no member). A Telegram note goes to the
+  operator's chat when a run has suggestions. e2e shows a seeded run
+  (`WHALE_TEST_FAKE_SCOUT=1` with the memory store, never on Vercel). It
+  posts nothing, ever: that stays the operator's click.
 - Bounded: alerts older than `x.max_age_hours` (24) are never posted, which
   also stops the first enabled run replaying history; at most
   `x.max_per_run` (5) per run; a 401/402/429 stops the step for the run
