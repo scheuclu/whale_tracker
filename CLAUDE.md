@@ -680,6 +680,21 @@ parser stays faithful to the PDF and the UI flags the row rather than
   Sunday is more than `INDEX_MAX_AGE_DAYS` (8) back is never posted; a
   refused post is not retried, a failed one is; skipped when the run's alert
   posts stopped on 401/402/429. `whale x-post --preview N` shows it.
+- **No automated replies to other accounts.** Since 2026-02 X's API refuses
+  programmatic replies on self-serve tiers unless the post's author
+  mentioned or quoted us, and its automation rules forbid keyword-triggered
+  replies (AI-written ones need X's approval). Asked for on 2026-12-12;
+  built instead as **reply drafts** on `/admin` (`web/lib/reply-drafts.ts`,
+  `POST /api/admin/reply-drafts`, ADMIN_EMAILS only): paste a ticker, a
+  member or a post (text and link), get two or three short drafts from the
+  pages' own queries (`getTickerDetail`, `getPoliticianDetail`,
+  `getInsiderIssuer`, `getMemberTrack`, `getBasket`), each with one link
+  carrying `utm_source=x_reply` and an X compose link (`intent/post`, with
+  `in_reply_to` when a post link was pasted). The operator posts by hand.
+  The pasted text is read for cashtags, capitalised tickers members traded,
+  surnames in the roster and the post id, then dropped: never stored or
+  logged. Drafts follow the range, insider-value and wording rules and fit
+  X's weighted 280 (`xLength` mirrors `xpost.weighted_length`).
 - Bounded: alerts older than `x.max_age_hours` (24) are never posted, which
   also stops the first enabled run replaying history; at most
   `x.max_per_run` (5) per run; a 401/402/429 stops the step for the run
