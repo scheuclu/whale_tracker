@@ -30,6 +30,7 @@ import {
   buildTickers,
   buildTrackRecord,
   buildTrades,
+  buildCongressIndex,
 } from "./api-v1";
 import { insiderIssuerHref, memberHref, tickerHref } from "./format";
 import { searchInsiderIssuers } from "./insider-queries";
@@ -400,6 +401,20 @@ export function dataTools(rows: Pick<ToolContext, "defaultRows" | "maxRows">): D
             data: { ...rest, ranked_members: ranked.length, ranked: ranked.slice(0, n), members_not_yet_ranked: waiting.length },
           },
         };
+      },
+    },
+    {
+      name: "get_congress_index",
+      description:
+        "Congress vs S&P 500: an equal-weight index of the stocks members of Congress bought and of the stocks they sold, " +
+        "each held 90 trading days, from the trade date and from the disclosure, beside SPY (all 100 at the start), with " +
+        "monthly points. The stocks' move, never a member's portfolio, return or profit.",
+      parameters: { type: "object", properties: {} },
+      label: () => "Reading the Congress vs S&P 500 index",
+      async run(args, ctx) {
+        const unknown = Object.keys(args ?? {});
+        if (unknown.length) return argError(unknown.map((k) => `unknown argument: ${k}`));
+        return fromApi(await buildCongressIndex(ctx.origin, new URLSearchParams({ series: "monthly" })), []);
       },
     },
     {

@@ -56,3 +56,26 @@ test("Congress vs S&P 500: an index of stocks, named as one, with every line lab
   // The table says the same as the tiles.
   await expect(page.locator("[data-index-table]")).toContainText(boughtTrade);
 });
+
+test("the index has its own share card, its API and, once computed, a door on the home page", async ({ page, request }) => {
+  await visit(page, "/rankings?view=index");
+  const og = await page.locator('meta[property="og:image"]').getAttribute("content");
+  expect(og).toMatch(/\/cards\/congress-index\/opengraph-image/);
+  const card = await request.get(new URL(og!).pathname);
+  expect(card.status()).toBe(200);
+  expect(card.headers()["content-type"]).toContain("image/png");
+
+  const api = await request.get("/api/v1/congress-index?series=none");
+  expect(api.status()).toBe(200);
+  const body = (await api.json()) as { data: { available: boolean; latest?: { bought: { after_trade: { move_pct: number } } } } };
+
+  await visit(page, "/");
+  const tile = page.locator("[data-index-glimpse]");
+  if (!body.data.available) {
+    await expect(tile).toHaveCount(0);
+    return;
+  }
+  await expect(tile).toHaveAttribute("href", "/rankings?view=index");
+  await expect(tile).toContainText("Stocks bought");
+  await expect(tile).toContainText("not anyone’s portfolio");
+});

@@ -26,6 +26,8 @@ import {
   type ParamSpec,
 } from "./api-format";
 import { getCoverage, getDataAsOf, getMemberByBioguide } from "./api-queries";
+import { BASKET_BASE, monthlySessions, type BasketDay } from "./basket";
+import { getBasket, type Basket } from "./basket-queries";
 import { parseTransactionFilters } from "./feed-filters";
 import { insiderIssuerHref, memberHref, tickerHref } from "./format";
 import {
@@ -110,6 +112,9 @@ export const PARAMS = {
   ticker: { limit: LIMIT },
   insiders: { limit: LIMIT },
   track: { horizon: { kind: "enum", values: ALL_TRACK_HORIZONS.map(String), default: String(DEFAULT_TRACK_HORIZON) } },
+  congress_index: {
+    series: { kind: "enum", values: ["daily", "monthly", "none"], default: "daily" },
+  },
   index: {},
 } satisfies Record<string, Record<string, ParamSpec>>;
 
@@ -726,3 +731,108 @@ export async function buildTrackRecord(origin: string, search: URLSearchParams):
     };
   });
 }
+
+/* ----------------------------------------------------------- congress index */
+
+/**
+ * Congress vs S&P 500 (`/rankings?view=index`): every level as stored by the
+ * pipeline (`stats.basket_levels`), rebased to 100 at `rule.start_date`.
+ * Nothing is re-derived here but differences of stored levels (a move is
+ * level − 100, a gap is level − SPY's level). It is an index of stocks, never
+ * a portfolio: the field names say "level" and "move", never "return".
+ */
+export const INDEX_MEASURE =
+  "Equal-weight index of the stocks in members' track-record decisions: each decision's stock enters at one close " +
+  "and leaves 90 trading days later, and the index moves by the plain average of its stocks' daily close-to-close " +
+  "moves. 100 at start_date. The stocks' move, not any member's portfolio, return or profit: no dollar amount " +
+  "enters it and every decision counts once. The sold index is the stocks themselves, not a short. Not investment " +
+  "advice; a disclosed trade is not evidence of wrongdoing.";
+
+const r1 = (v: number) => Math.round(v * 10) / 10;
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
+function indexLineJson(level: number, spy: number, held: number) {
+  return { level: r2(level), move_pct: r1(level - BASKET_BASE), vs_sp500_pts: r1(level - spy), stocks_held: held };
+}
+
+function indexDayJson(d: BasketDay, provisionalAfter: string) {
+  return {
+    date: d.date,
+    sp500: r2(d.spy),
+    bought_after_trade: r2(d.bought_trade),
+    sold_after_trade: r2(d.sold_trade),
+    bought_after_disclosure: r2(d.bought_disclosure),
+    sold_after_disclosure: r2(d.sold_disclosure),
+    // Only the trade-clock lines can still change on this session.
+    provisional: d.date > provisionalAfter,
+  };
+}
+
+export type IndexSeries = "daily" | "monthly" | "none";
+
+/** The endpoint's `data`, from the page's own query result. Pure, for the tests. */
+export function congressIndexJson(basket: Basket, series: IndexSeries = "daily") {
+  if (!basket.available) return { dataset: "congress" as const, available: false as const };
+  const { model, days } = basket;
+  const last = days[days.length - 1];
+  const rows = series === "none" ? [] : series === "monthly" ? monthlySessions(days) : days;
+  return {
+    dataset: "congress" as const,
+    available: true as const,
+    benchmark: TRACK_BENCHMARK,
+    measure: INDEX_MEASURE,
+    rule: {
+      hold_trading_days: model.hold_sessions,
+      min_stocks_held_to_start: model.min_constituents,
+      min_entry_close_usd: model.min_entry_close,
+      start_date: model.start_date,
+      through: model.through,
+      provisional_after: model.provisional_after,
+      provisional_note:
+        "Trade-date lines after provisional_after can still change: trades made then may not be filed yet. " +
+        "The disclosure lines are never revised.",
+    },
+    decisions: {
+      bought_entered: model.decisions_bought,
+      sold_entered: model.decisions_sold,
+      left_out_under_entry_floor: model.decisions_under_floor,
+    },
+    latest: {
+      date: last.date,
+      sp500: { level: r2(last.spy), move_pct: r1(last.spy - BASKET_BASE) },
+      bought: {
+        after_trade: indexLineJson(last.bought_trade, last.spy, last.n_bought_trade),
+        after_disclosure: indexLineJson(last.bought_disclosure, last.spy, last.n_bought_disclosure),
+      },
+      sold: {
+        after_trade: indexLineJson(last.sold_trade, last.spy, last.n_sold_trade),
+        after_disclosure: indexLineJson(last.sold_disclosure, last.spy, last.n_sold_disclosure),
+      },
+    },
+    series_sampling: series,
+    series: rows.map((d) => indexDayJson(d, model.provisional_after)),
+  };
+}
+
+export async function buildCongressIndex(origin: string, search: URLSearchParams): Promise<ApiResult> {
+  const p = parseParams(search, PARAMS.congress_index);
+  if (p.errors.length) return badRequest(origin, p.errors);
+  return guard(origin, async () => {
+    const [basket, asOf] = await Promise.all([getBasket(), getDataAsOf()]);
+    const notices = [
+      ...p.notices,
+      ...(basket.available ? [] : ["The Congress vs S&P 500 index is being computed by the pipeline; no levels yet."]),
+    ];
+    return {
+      status: 200,
+      body: {
+        data: congressIndexJson(basket, (p.values.series as IndexSeries | undefined) ?? "daily"),
+        meta: meta(origin, asOf, {
+          ...(notices.length ? { notices } : {}),
+          page: absolute(origin, "/rankings?view=index"),
+        }),
+      },
+    };
+  });
+}
+

@@ -89,3 +89,59 @@ export function longDay(iso: string): string {
   const [y, m, d] = iso.split("-").map(Number);
   return `${MONTHS[m - 1]} ${d}, ${y}`;
 }
+
+/** The five stored lines, for code that reads them all (the axis, the API). */
+export const BASKET_LINES = ["spy", "bought_trade", "sold_trade", "bought_disclosure", "sold_disclosure"] as const;
+export type BasketLine = (typeof BASKET_LINES)[number];
+
+/** Lowest and highest level among `lines` over every session. */
+export function levelExtent(days: BasketDay[], lines: readonly BasketLine[] = BASKET_LINES): [number, number] {
+  let lo = BASKET_BASE;
+  let hi = BASKET_BASE;
+  for (const d of days)
+    for (const k of lines) {
+      if (d[k] < lo) lo = d[k];
+      if (d[k] > hi) hi = d[k];
+    }
+  return [lo, hi];
+}
+
+/**
+ * One line as an SVG path in a `w` × `h` box, sessions spread evenly across
+ * the width and `lo`–`hi` mapped to the height. `from`/`to` draw a slice
+ * (the provisional tail is drawn apart). For the small static charts: the
+ * home-page tile and the share card.
+ */
+export function sparkPath(
+  values: number[],
+  box: { w: number; h: number; x?: number; y?: number },
+  lo: number,
+  hi: number,
+  from = 0,
+  to = values.length - 1
+): string {
+  const n = values.length - 1;
+  const x0 = box.x ?? 0;
+  const y0 = box.y ?? 0;
+  const span = hi - lo || 1;
+  let d = "";
+  for (let i = from; i <= to; i++) {
+    const x = x0 + (n ? (i / n) * box.w : 0);
+    const y = y0 + (1 - (values[i] - lo) / span) * box.h;
+    d += `${d ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`;
+  }
+  return d;
+}
+
+/** Index of the first session past `provisional_after`, or -1 when none is (the trade clock's revisable tail). */
+export function provisionalStart(days: BasketDay[], provisionalAfter: string): number {
+  return days.findIndex((d) => d.date > provisionalAfter);
+}
+
+/** The first session of each month and the last session: a series short enough for a chat answer. */
+export function monthlySessions(days: BasketDay[]): BasketDay[] {
+  const out = days.filter((d, i) => i === 0 || d.date.slice(0, 7) !== days[i - 1].date.slice(0, 7));
+  const last = days[days.length - 1];
+  if (last && out[out.length - 1] !== last) out.push(last);
+  return out;
+}

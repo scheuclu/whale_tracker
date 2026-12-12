@@ -51,3 +51,70 @@ test("the index has its quoting rule, and it rules out the portfolio reading", (
   assert.match(rule.body, /not .*portfolio/);
   assert.match(rule.body, /provisional/);
 });
+
+const DAY = (date: string, level: number, n = 25) => ({
+  date,
+  spy: 100 + (level - 100) / 2,
+  bought_trade: level,
+  sold_trade: 200 - level,
+  bought_disclosure: level + 1,
+  sold_disclosure: 199 - level,
+  n_bought_trade: n,
+  n_sold_trade: n + 1,
+  n_bought_disclosure: n + 2,
+  n_sold_disclosure: n + 3,
+});
+
+test("a spark path spans the box, low values at the bottom, and can draw a slice", async () => {
+  const { sparkPath, levelExtent, provisionalStart, monthlySessions } = await import("./basket.ts");
+  assert.equal(sparkPath([100, 110, 90], { w: 100, h: 50 }, 90, 110), "M0.0 25.0L50.0 0.0L100.0 50.0");
+  assert.equal(sparkPath([100, 110, 90], { w: 100, h: 50, x: 10, y: 5 }, 90, 110, 1, 2), "M60.0 5.0L110.0 55.0");
+  const days = [DAY("2026-01-30", 100), DAY("2026-02-02", 104), DAY("2026-02-27", 96), DAY("2026-03-02", 102), DAY("2026-03-03", 103)];
+  assert.deepEqual(levelExtent(days, ["bought_trade", "sold_trade"]), [96, 104]);
+  assert.equal(provisionalStart(days, "2026-02-27"), 3);
+  assert.equal(provisionalStart(days, "2026-03-03"), -1);
+  assert.deepEqual(monthlySessions(days).map((d) => d.date), ["2026-01-30", "2026-02-02", "2026-03-02", "2026-03-03"]);
+});
+
+test("the API's index body is the stored levels, as moves and gaps, never re-derived", async () => {
+  const { congressIndexJson } = await import("./api-v1.ts");
+  assert.deepEqual(congressIndexJson({ available: false }), { dataset: "congress", available: false });
+  const days = [DAY("2026-01-14", 100), DAY("2026-02-02", 104.04), DAY("2026-03-02", 103.333)];
+  const model = {
+    hold_sessions: 90,
+    min_constituents: 20,
+    start_date: "2026-01-14",
+    through: "2026-03-02",
+    provisional_after: "2026-02-10",
+    decisions_bought: 40,
+    decisions_sold: 50,
+    min_entry_close: 1,
+    decisions_under_floor: 3,
+  };
+  const body = congressIndexJson({ available: true, model, days });
+  assert.ok(body.available);
+  assert.equal(body.latest.date, "2026-03-02");
+  assert.deepEqual(body.latest.sp500, { level: 101.67, move_pct: 1.7 });
+  assert.deepEqual(body.latest.bought.after_trade, { level: 103.33, move_pct: 3.3, vs_sp500_pts: 1.7, stocks_held: 25 });
+  assert.deepEqual(body.latest.sold.after_disclosure, { level: 95.67, move_pct: -4.3, vs_sp500_pts: -6, stocks_held: 28 });
+  assert.deepEqual(body.series.map((d) => d.provisional), [false, false, true]);
+  assert.equal(body.decisions.left_out_under_entry_floor, 3);
+  assert.equal(congressIndexJson({ available: true, model, days }, "none").series.length, 0);
+  // Never the vocabulary the quoting rule forbids, in any key.
+  assert.doesNotMatch(JSON.stringify(Object.keys(body.latest.bought.after_trade)), /return|profit|alpha/);
+});
+
+test("the endpoint answers in either state, and refuses an unknown sampling", async () => {
+  const { buildCongressIndex } = await import("./api-v1.ts");
+  const { getBasket } = await import("./basket-queries.ts");
+  const res = await buildCongressIndex("https://x.test", new URLSearchParams({ series: "monthly" }));
+  assert.equal(res.status, 200);
+  const body = res.body as { data: { available: boolean; latest?: { date: string } }; meta: { notices?: string[]; page: string } };
+  assert.equal(body.meta.page, "https://x.test/rankings?view=index");
+  const basket = await getBasket();
+  assert.equal(body.data.available, basket.available);
+  if (basket.available) assert.equal(body.data.latest!.date, basket.model.through);
+  else assert.match(body.meta.notices!.join(" "), /being computed/);
+  const bad = await buildCongressIndex("https://x.test", new URLSearchParams({ series: "hourly" }));
+  assert.equal(bad.status, 400);
+});
