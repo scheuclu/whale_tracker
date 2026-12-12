@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { extractTargets, REPLY_UTM, replyDrafts, replyIntent, X_LIMIT, xLength } from "./reply-drafts.ts";
+
+/** What no reply may say (CLAUDE.md: a stock's move is never a profit; never accuse). */
+const FORBIDDEN = /\b(profit|profits|returns?|returned|alpha|beat the market|insider trading|corrupt|illegal|crime)\b/i;
+
+test("X counts a link as 23 and a wide character as 2, as the posting step does", () => {
+  assert.equal(xLength("abc"), 3);
+  assert.equal(xLength("see https://www.fatcatwatch.com/tickers/NVDA?utm_source=x_reply"), 4 + 23);
+  assert.equal(xLength("–—×"), 3); // light punctuation
+  assert.equal(xLength("−≥📊"), 2 + 2 + 2); // minus sign, ≥ and an emoji count double
+});
+
+test("a pasted post is read for cashtags, tickers in capitals, surnames and its link", () => {
+  const t = extractTargets("https://x.com/SomeAccount/status/1867000000000000001 Pelosi just loaded up on $nvda and AAPL again. CEO says AI is BIG");
+  assert.deepEqual(t.tickers, ["NVDA", "AAPL"]); // CEO, AI, BIG are words, not tickers
+  assert.ok(t.lastNames.includes("Pelosi"));
+  assert.ok(!t.lastNames.includes("SomeAccount"), "the link's handle is not a name");
+  assert.equal(t.postId, "1867000000000000001");
+  assert.deepEqual(extractTargets("msft").tickers, ["MSFT"]);
+  assert.deepEqual(extractTargets("pelosi").lastNames, ["Pelosi"]);
+  assert.deepEqual(extractTargets("P000197").bioguides, ["P000197"]);
+  assert.equal(extractTargets("no link here").postId, null);
+});
+
+test("the compose link carries the draft, and replies only when a post was linked", () => {
+  const plain = new URL(replyIntent("hello & bye", null));
+  assert.equal(plain.origin + plain.pathname, "https://x.com/intent/post");
+  assert.equal(plain.searchParams.get("text"), "hello & bye");
+  assert.equal(plain.searchParams.get("in_reply_to"), null);
+  assert.equal(new URL(replyIntent("hi", "123456789")).searchParams.get("in_reply_to"), "123456789");
+});
+
+test("a ticker gets short, linked drafts from the ticker page's own figures", async () => {
+  const r = await replyDrafts("$MSFT");
+  assert.deepEqual(r.found, ["$MSFT"]);
+  assert.ok(r.drafts.length >= 2, `${r.drafts.length} drafts`);
+  for (const d of r.drafts) {
+    assert.ok(d.length <= X_LIMIT, `${d.kind} is ${d.length}`);
+    assert.equal(d.length, xLength(d.text));
+    assert.ok(d.text.endsWith(d.url));
+    assert.ok(d.url.includes("/tickers/MSFT") && d.url.includes(REPLY_UTM), d.url);
+    assert.doesNotMatch(d.text, FORBIDDEN);
+    assert.ok((d.text.match(/\$[A-Z]/g) ?? []).length <= 1, "at most one cashtag");
+  }
+  const activity = r.drafts.find((d) => d.kind === "activity");
+  assert.ok(activity);
+  // Amounts are ranges, never one invented figure.
+  assert.match(activity.text, /\$[\d,.]+[kMB]?–\$[\d,.]+[kMB]?|≥\$|No member/);
+});
+
+test("a member gets drafts about their record, and a late filing reads as paperwork", async () => {
+  const r = await replyDrafts("Pelosi");
+  assert.ok(r.found.some((f) => /Pelosi/.test(f)));
+  assert.ok(r.drafts.length >= 2);
+  for (const d of r.drafts) {
+    assert.ok(d.length <= X_LIMIT);
+    assert.ok(d.url.includes("/members/nancy-pelosi-p000197") && d.url.includes(REPLY_UTM), d.url);
+    assert.doesNotMatch(d.text, FORBIDDEN);
+  }
+  const timing = r.drafts.find((d) => d.kind === "timing");
+  if (timing) assert.match(timing.text, /paperwork|deadline/);
+});
+
+test("nothing recognisable falls back to the index, or to nothing before it exists", async () => {
+  const r = await replyDrafts("what a week for markets");
+  assert.deepEqual(r.found, []);
+  for (const d of r.drafts) {
+    assert.equal(d.kind, "index");
+    assert.ok(d.url.includes("/rankings?view=index&" + REPLY_UTM));
+    assert.match(d.text, /not (anyone's )?a? ?portfolio/);
+  }
+});

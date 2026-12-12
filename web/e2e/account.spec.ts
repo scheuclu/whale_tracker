@@ -97,6 +97,12 @@ test.describe("signed in", () => {
     await visit(page, "/admin");
     await expect(page.getByText("which is not an admin address")).toBeVisible();
     await expect(page.locator("[data-admin-account]")).toHaveCount(0);
+    // Reply drafts are for the operator only.
+    const refused = await page.request.post("/api/admin/reply-drafts", {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { text: "$MSFT" },
+    });
+    expect(refused.status()).toBe(403);
 
     // The operator sees that reader and what they follow, uncached.
     await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(signLoginToken(admin!, SECRET!))}&next=%2Fadmin`);
@@ -107,6 +113,15 @@ test.describe("signed in", () => {
       await expect(page.getByText("What the chat looked up")).toBeVisible();
       await expect(page.getByText("No question, answer, search words or account is recorded").or(page.getByText(/No chat message has made a lookup/))).toBeVisible();
     }
+    // Reply drafts for X: from the site's figures, each linking back, ready to
+    // open as a reply to the pasted post. Nothing is posted from here.
+    await page.locator("#reply-input").fill("https://x.com/someone/status/1867000000000000001 anyone watching $MSFT?");
+    await page.getByRole("button", { name: "Draft replies" }).click();
+    const draft = page.locator("[data-reply-draft]").first();
+    await expect(draft).toContainText("utm_source=x_reply");
+    await expect(draft).toContainText("$MSFT");
+    const reply = draft.getByRole("link", { name: "Reply on X" });
+    await expect(reply).toHaveAttribute("href", /^https:\/\/x\.com\/intent\/post\?.*in_reply_to=1867000000000000001/);
     const row = page.locator(`[data-admin-account='${reader}']`);
     await expect(row).toContainText("MSFT");
     await expect(row).toContainText("Gets the digest");

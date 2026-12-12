@@ -15,6 +15,7 @@ import { readChatTotals, type ChatTotals } from "@/lib/chat-usage";
 import { readChatTopics, type TopicsSummary } from "@/lib/chat-topics";
 import { TITLES as TOOL_TITLES } from "@/lib/mcp";
 import { SignInPanel } from "../account-client";
+import { ReplyDrafts } from "./reply-drafts";
 import { Card, ColumnSeries, SectionTitle, StatTile } from "../charts";
 import { DataTable } from "../data-table";
 import { DataError, PAGE_STACK, PageHeader, Quiet } from "../page-header";
@@ -141,6 +142,13 @@ export default async function AdminPage() {
           </div>
         </div>
       </PageHeader>
+
+      <section aria-labelledby="reply-drafts-title">
+        <SectionTitle right={<span>you post them yourself</span>}>
+          <span id="reply-drafts-title">Reply drafts for X</span>
+        </SectionTitle>
+        <ReplyDrafts />
+      </section>
 
       <section>
         <SectionTitle right={<span>today, UTC</span>}>Chat</SectionTitle>
