@@ -851,6 +851,27 @@
   scroll-margin-top: calc(var(--table-anchor-top, 9rem) + 0.75rem);
 }
 
+/* One filing addressed by URL (#filing-<id>, app/filing-focus.tsx): its rows
+   take the grey of a selected iOS list row. Grey, never a hue: only a
+   direction has one. `:target` is the no-JS path and marks the first row. */
+[data-filing] {
+  scroll-margin-top: calc(var(--sticky-top, 4rem) + 1rem);
+}
+[data-filing-focus],
+[data-filing]:target {
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-filing-focus] {
+    animation: filing-focus 1.6s ease-out 0.2s backwards;
+  }
+}
+@keyframes filing-focus {
+  from {
+    background: color-mix(in srgb, var(--foreground) 24%, transparent);
+  }
+}
+
 /* Cells sit at px-3 to fit eight columns on a laptop; the outer edges keep the card's 1rem inset. */
 .data-table > tbody > tr > td:first-child,
 .data-table > thead > tr > th:first-child > a {

@@ -3,6 +3,8 @@
 import React, { useEffect } from "react";
 import { usePathname } from "next/navigation";
 
+/** The share of an element that must be in view before it is revealed. */
+const REVEAL_RATIO = 0.06;
 const REVEAL_SELECTOR = ".apple-headline-reveal, .apple-card-reveal, .apple-stagger-item";
 
 /**
@@ -30,14 +32,19 @@ export function AppleScrollObserver({
     const revealObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting) {
+          // 6% of a very tall tile (a member's 194-row trade list) is more
+          // than a viewport can hold when the page is opened at a row inside
+          // it (#filing-<id>, filing-focus.tsx): that tile would stay
+          // invisible. Any part of one in view reveals it.
+          const tall = entry.boundingClientRect.height * REVEAL_RATIO > (entry.rootBounds?.height ?? 0) / 2;
+          if (entry.isIntersecting && (tall || entry.intersectionRatio >= REVEAL_RATIO)) {
             entry.target.classList.add("is-revealed");
             revealObserver.unobserve(entry.target);
           }
         }
       },
       {
-        threshold: 0.06,
+        threshold: [0, REVEAL_RATIO],
         rootMargin: "0px 0px -32px 0px",
       }
     );

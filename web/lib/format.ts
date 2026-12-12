@@ -213,6 +213,28 @@ export function insiderHref(name: string | null | undefined, cik: string): strin
 }
 
 /**
+ * One filing inside a trade list: the fragment `filing-<id>`, where the id is
+ * a House or Senate document id or a Form 4 accession number. Every row of
+ * the filing carries the id as `data-filing`, the first also as its element
+ * id; app/filing-focus.tsx marks them. `_filing_fragment` in
+ * src/whale/xpost.py builds the same fragment for posts on X.
+ */
+export const FILING_ANCHOR_PREFIX = "filing-";
+
+export function filingAnchor(id: string): string {
+  return `${FILING_ANCHOR_PREFIX}${id}`;
+}
+
+/**
+ * For a list rendered in order: true the first time each filing id is seen,
+ * so only one row per filing takes the element id.
+ */
+export function firstOfFiling(): (id: string) => boolean {
+  const seen = new Set<string>();
+  return (id) => !seen.has(id) && !!seen.add(id);
+}
+
+/**
  * A ticker's page, `/tickers/<SYMBOL>`. Symbols are stored upper case and
  * may carry a class suffix (`BRK.B`, `MOG.A`); the segment is encoded so
  * anything else a filing printed still round-trips.

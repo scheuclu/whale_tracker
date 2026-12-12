@@ -215,6 +215,15 @@ def _link(base_url: str, path: str, fragment: str = "") -> str:
     return f"{base_url.rstrip('/')}{path}?{UTM}{fragment}"
 
 
+def _filing_fragment(filing_id: str | None) -> str:
+    """`#filing-<id>`: the rows of one filing on a member's, a stock's or an
+    insider's page (a House or Senate document id, a Form 4 accession
+    number), so the post lands on the trades it describes and not at the top
+    of the page. Mirrors `filingAnchor` in web/lib/format.ts; the page marks
+    the rows in web/app/filing-focus.tsx."""
+    return f"#filing-{urllib.parse.quote(filing_id, safe='')}" if filing_id else ""
+
+
 def _ticker_path(symbol: str) -> str:
     """Mirrors `tickerHref` in web/lib/format.ts."""
     return f"/tickers/{urllib.parse.quote(symbol.upper(), safe='')}"
@@ -424,7 +433,8 @@ def _filing_post(conn, alert, config: Config) -> str | None:
     tail = [when] if when else []
     if transcribed:
         tail.append("Read from a paper scan; amounts are on the page.")
-    url = _link(config.dashboard_url, telegram.member_page_url(name, None, filing["bioguide_id"]))
+    url = _link(config.dashboard_url, telegram.member_page_url(name, None, filing["bioguide_id"]),
+                _filing_fragment(filing["doc_id"]))
     return _fit(head, items, tail, url)
 
 
@@ -627,11 +637,15 @@ def _insider_filing_post(conn, alert, base: str) -> str | None:
     when = _insider_when(parts)
     if when:
         tail.append(when)
+    # One Form 4 is addressed by its accession number; a burst is several
+    # filings, so it keeps the stock page's whole insider section.
+    one = _filing_fragment(parts[0]["filing"]["accession"]) if len(parts) == 1 else ""
     if symbol and not _CIK_RE.fullmatch(symbol):
-        url = _link(base, _ticker_path(symbol), "#insiders")
+        url = _link(base, _ticker_path(symbol), one or "#insiders")
     elif parts[0]["owners"]:
         owner = parts[0]["owners"][0]
-        url = _link(base, f"/insiders/{telegram._slugify(owner['name'] or '') or 'insider'}-{owner['insider_cik']}")
+        url = _link(base, f"/insiders/{telegram._slugify(owner['name'] or '') or 'insider'}-{owner['insider_cik']}",
+                    one)
     else:
         url = _link(base, "/insiders")
     return _fit(head, items, tail, url)
