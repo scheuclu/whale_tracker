@@ -165,6 +165,13 @@ const SECTIONS: LegalSection[] = [
           took and how many lookups and tokens it used, never its text.
         </p>
         <p>
+          To see what the chat is used for, we also keep a daily tally across all readers of which kinds of
+          lookup it made and which public members of Congress and stock tickers those lookups named (for
+          example, &ldquo;one member lookup, for P000197&rdquo;). It holds no question, no answer, no search
+          words and nothing that says who asked: there is one tally per day for everyone, not one per account.
+          The tallies are deleted after about a year.
+        </p>
+        <p>
           Google handles chat text under its Gemini API terms for paid services: it does not use it to improve
           its products, and keeps it for a limited period to detect abuse; see{" "}
           <TextLink href="https://ai.google.dev/gemini-api/terms">the Gemini API terms</TextLink>. Please do not

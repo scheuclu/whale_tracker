@@ -45,7 +45,8 @@ export const MCP_INSTRUCTIONS = [
   ...CAVEATS.map((c) => `- ${c}`),
 ].join("\n");
 
-const TITLES: Record<string, string> = {
+/** Each tool's human name: the MCP listing's titles, and /admin's chat lookups. */
+export const TITLES: Record<string, string> = {
   search_site: "Search members, tickers and insider issuers",
   list_trades: "Congressional trades",
   list_members: "Members of Congress, ranked",

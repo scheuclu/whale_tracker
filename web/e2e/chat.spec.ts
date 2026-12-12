@@ -93,4 +93,22 @@ test.describe("signed in", () => {
     await expect(page.locator("[data-chat-answer]")).toHaveCount(0);
     expect(await page.evaluate(() => sessionStorage.getItem("fatcat_chat_v1"))).toBeNull();
   });
+
+  test("the admin page counts what the chat looked up, and never what was asked", async ({ page }) => {
+    const admin = process.env.ADMIN_EMAILS?.split(/[\s,]+/).find((e) => e.includes("@"));
+    test.skip(!admin, "needs ADMIN_EMAILS on the server");
+    const email = `e2e-topics-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`;
+    await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(signLoginToken(email, SECRET!))}&next=%2Fchat`);
+    const question = `which trades did zebrafinch ${Date.now()} make`;
+    const input = page.getByLabel("Your question");
+    await input.fill(question);
+    await input.press("Enter");
+    await expect(page.locator("[data-chat-answer]").last()).toContainText("Scripted answer");
+
+    await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(signLoginToken(admin!, SECRET!))}&next=%2Fadmin`);
+    const topics = page.locator("[data-admin-chat-topics]");
+    // The scripted model searches the site: the search is counted, its words are not.
+    await expect(topics).toContainText("Search members, tickers and insider issuers");
+    await expect(page.locator("main")).not.toContainText("zebrafinch");
+  });
 });
