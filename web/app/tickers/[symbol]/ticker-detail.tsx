@@ -1,11 +1,12 @@
 import { getTickerMembers, getTransactions, type TickerMemberRow, type TickerRow, type TransactionRow } from "@/lib/queries";
 import { getInsiderTrades, getIssuerInsiders, type InsiderTradeRow, type IssuerInsiderRow, type IssuerRow } from "@/lib/insider-queries";
-import { ASSET_TYPE_LABEL, insiderHref, memberHref, memberLabel, range, shortDate, tickerHref, usd } from "@/lib/format";
+import { ASSET_TYPE_LABEL, firstOfFiling, insiderHref, memberHref, memberLabel, range, shortDate, tickerHref, usd } from "@/lib/format";
 import { Card, SectionTitle, VolumeRange } from "../../charts";
 import { ExportLink } from "../../feed-controls";
 import { PLAIN_BODY_ROW, PLAIN_HEAD_ROW } from "../../sortable-table";
 import { ActionBadge, Amount, BUTTON, MoneyText, OptionBadge, OwnerTag, ResponsiveTable, RoleTag, SectorTag, Tag } from "../../ui";
 import { TradeList, TradeRow } from "../../trade-row";
+import { FilingFocus } from "../../filing-focus";
 import { getTimelineTrades, type TimelineTrade } from "@/lib/timeline-queries";
 import { TradeTimeline } from "../../timeline";
 import { PriceOverlay } from "../../price-overlay";
@@ -65,6 +66,7 @@ export async function StockDetail({
     return <DataError error={err} />;
   }
 
+  const firstRow = firstOfFiling();
   const calls = optionTrades.filter((r) => r.option_kind === "call").length;
   const puts = optionTrades.filter((r) => r.option_kind === "put").length;
   const assetTypes = assetTypeMix(timeline);
@@ -158,11 +160,13 @@ export async function StockDetail({
 
           <section>
             <SectionTitle kicker="Complete Ledger" right={<ExportLink filters={{ ticker }} />}>Every disclosed trade</SectionTitle>
-            <TradeList>
-              {trades.map((r) => (
-                <TradeRow key={r.id} r={r} subject="member" />
-              ))}
-            </TradeList>
+            <FilingFocus page="ticker">
+              <TradeList>
+                {trades.map((r) => (
+                  <TradeRow key={r.id} r={r} subject="member" anchor={firstRow(r.doc_id)} />
+                ))}
+              </TradeList>
+            </FilingFocus>
           </section>
 
       {optionTrades.length ? (
@@ -288,7 +292,9 @@ export async function StockDetail({
             >
               <p>A row whose as-filed value is implausible is shown as filed and counted in no total.</p>
             </Disclosure>
-            <InsiderTradeList trades={insiderTrades} showIssuer={false} />
+            <FilingFocus page="ticker" fallbackId="insiders">
+              <InsiderTradeList trades={insiderTrades} showIssuer={false} />
+            </FilingFocus>
           </section>
         </section>
       ) : null}

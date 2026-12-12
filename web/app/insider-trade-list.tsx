@@ -1,5 +1,5 @@
 import type { InsiderTradeRow } from "@/lib/insider-queries";
-import { insiderHref, insiderIssuerHref, price, shares, shortDate, usd } from "@/lib/format";
+import { filingAnchor, firstOfFiling, insiderHref, insiderIssuerHref, price, shares, shortDate, usd } from "@/lib/format";
 import { ActionBadge, Amount, InsiderDelayTag, PlanTag, RoleTag, SectorTag, StatusNote, TickerChip } from "./ui";
 import { GroupedList, ROW_LINK } from "./grouped-list";
 
@@ -9,12 +9,19 @@ import { GroupedList, ROW_LINK } from "./grouped-list";
  * company on each row when the list spans several.
  */
 export function InsiderTradeList({ trades, showIssuer }: { trades: InsiderTradeRow[]; showIssuer: boolean }) {
+  const first = firstOfFiling();
   return (
     // One tile, rows under inset hairlines: an iOS grouped list, like the
     // congressional trade lists (trade-row.tsx).
     <GroupedList>
       {trades.map((r) => (
-        <li key={r.id} className="px-4 py-3 transition-colors duration-(--dur-fast) hover:bg-[var(--feed-hover)] sm:px-5">
+        <li
+          key={r.id}
+          // The Form 4 this row came from, addressable as #filing-<accession>
+          // (filing-focus.tsx); the filing's first row takes the element id.
+          id={first(r.accession) ? filingAnchor(r.accession) : undefined}
+          data-filing={r.accession}
+          className="px-4 py-3 transition-colors duration-(--dur-fast) hover:bg-[var(--feed-hover)] sm:px-5">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <ActionBadge action={r.action} />
             {showIssuer ? (

@@ -1,11 +1,12 @@
 import { getPoliticianCommittees, getPoliticianSectors, getPoliticianTickers, getTransactions, type CommitteeSeatRow, type PoliticianDetail } from "@/lib/queries";
 import { getScanFilings } from "@/lib/scan-queries";
 import { MemberTimeline } from "../../timeline";
-import { committeeHref, memberHref, range, tickerHref, usd } from "@/lib/format";
+import { committeeHref, firstOfFiling, memberHref, range, tickerHref, usd } from "@/lib/format";
 import { Card, DivergingSplit, Empty, MagnitudeBars, SectionTitle, StatTile, VOLUME_NOTE, VolumeRange } from "../../charts";
 import { ExportLink } from "../../feed-controls";
 
 import { TradeList, TradeRow } from "../../trade-row";
+import { FilingFocus } from "../../filing-focus";
 import { MemberGlance, MemberHero } from "../../politicians/member-hero";
 import { AgentAlternates } from "../../agent-alternates";
 import { assetLabel } from "@/lib/asset-label";
@@ -60,6 +61,7 @@ export async function MemberDetail({
     return <DataError error={err} />;
   }
 
+  const firstRow = firstOfFiling();
   const byTrades = [...tickers].sort((a, b) => b.trades - a.trades || b.volume_mid - a.volume_mid);
   const scaleMax = detail.volume_max ?? detail.volume_min * 2;
   // Count of trades the active filter covers — from the aggregate, not the
@@ -235,11 +237,13 @@ export async function MemberDetail({
                 ? `Newest ${trades.length} of ${matching} trades`
                 : `${trades.length} trades, newest first`}
             </p>
-            <TradeList>
-              {trades.map((r) => (
-                <TradeRow key={r.id} r={r} subject="asset" />
-              ))}
-            </TradeList>
+            <FilingFocus page="member">
+              <TradeList>
+                {trades.map((r) => (
+                  <TradeRow key={r.id} r={r} subject="asset" anchor={firstRow(r.doc_id)} />
+                ))}
+              </TradeList>
+            </FilingFocus>
           </>
         ) : (
           <Empty>No trades match this filter.</Empty>

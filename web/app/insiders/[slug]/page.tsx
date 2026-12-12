@@ -14,6 +14,7 @@ import { MoneyText, RoleTag, TickerChip } from "../../ui";
 import { DataError, PAGE_STACK, PageHeader, Quiet } from "../../page-header";
 import { GroupedList, ValueRow } from "../../grouped-list";
 import { InsiderTradeList } from "../../insider-trade-list";
+import { FilingFocus } from "../../filing-focus";
 import { ShareControl } from "../../share-control";
 import { DirectionSplit, GlanceTile } from "../../politicians/member-hero";
 import { IntervalBar, Points, intervalText, luckText } from "../../track-ui";
@@ -182,7 +183,9 @@ export default async function InsiderPage(props: Props) {
         >
           <p>A row whose as-filed value is implausible is shown as filed and counted in no total.</p>
         </Disclosure>
-        <InsiderTradeList trades={trades} showIssuer />
+        <FilingFocus page="insider">
+          <InsiderTradeList trades={trades} showIssuer />
+        </FilingFocus>
       </section>
     </div>
   );

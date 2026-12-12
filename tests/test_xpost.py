@@ -76,7 +76,7 @@ def test_weighted_length_counts_links_as_23_and_wide_characters_as_2():
 # --- composing ----------------------------------------------------------------
 
 
-def test_a_filing_post_sums_each_assets_ranges_and_links_the_member_page(conn):
+def test_a_filing_post_sums_each_assets_ranges_and_links_the_filing_on_the_member_page(conn):
     fid = _member_filing(conn, [
         dict(action="purchase", ticker="MU", **B1), dict(action="purchase", ticker="MU", **B1),
         dict(action="purchase", ticker="MU", **B1), dict(action="sale_partial", ticker="AVGO", **B4),
@@ -87,7 +87,7 @@ def test_a_filing_post_sums_each_assets_ranges_and_links_the_member_page(conn):
         "↘ Sold part of $AVGO · $100k–$250k\n"
         "↗ Bought MU ×3 · $3,003–$45k\n"
         "Traded Sep 24 · filed Nov 1 (38 days later)\n"
-        f"{BASE}/members/john-j-mcguire-iii-m001239?utm_source=x")
+        f"{BASE}/members/john-j-mcguire-iii-m001239?utm_source=x#filing-20035484")
 
 
 def test_a_one_asset_filing_is_one_sentence_with_the_range_and_the_delay(conn):
@@ -97,7 +97,7 @@ def test_a_one_asset_filing_is_one_sentence_with_the_range_and_the_delay(conn):
     assert text == (
         "🏛 Rep. John J. McGuire III (R-VA5) sold $15k–$50k of $KO\n"
         "Traded Oct 28 · filed Nov 26 (29 days later)\n"
-        f"{BASE}/members/john-j-mcguire-iii-m001239?utm_source=x")
+        f"{BASE}/members/john-j-mcguire-iii-m001239?utm_source=x#filing-20035484")
     fid = _member_filing(conn, [dict(action="sale_partial", ticker="NVDA", **B1),
                                 dict(action="sale_partial", ticker="NVDA", **B1)], doc="2")
     text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
@@ -238,7 +238,23 @@ def test_an_insider_filing_labels_its_value_as_computed(conn):
         "💼 Insider buy at Aspen Neuroscience, Inc. ($ASPE)\n"
         "ARCH Venture Fund X, L.P. (10% owner) and 8 joint filers bought $20M (shares × reported price).\n"
         "Filed Nov 2 on SEC Form 4.\n"
-        f"{BASE}/tickers/ASPE?utm_source=x#insiders")
+        f"{BASE}/tickers/ASPE?utm_source=x#filing-acc-1")
+
+
+def test_a_post_links_the_one_filing_it_describes(conn):
+    """`#filing-<id>` is what web/app/filing-focus.tsx marks: the document id
+    for a member's filing, the accession number for a Form 4, on whichever
+    page the post links (an insider's own page when there is no symbol)."""
+    senate = _member_filing(conn, [dict(action="purchase", ticker="MU", **B1)],
+                            doc="014817f0-9809-457f-8ac5-048948608e02")
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=senate), _config())
+    assert text.endswith("?utm_source=x#filing-014817f0-9809-457f-8ac5-048948608e02")
+    fid = _insider_filing(conn, ticker=None, accession="0000001750-26-000104",
+                          owners=[("0001999999", "Kuan Arthur", 1, 1, 0, "CEO")])
+    alert = _alert(conn, stats.INSIDER_FILING_KIND, ticker="0002124080", direction="buy",
+                   insider_filing_id=fid, volume_min_cents=5_000_000, volume_max_cents=5_000_000)
+    assert xpost.compose(conn, alert, _config()).endswith(
+        f"{BASE}/insiders/kuan-arthur-0001999999?utm_source=x#filing-0000001750-26-000104")
 
 
 def test_an_insider_post_names_the_person_role_and_dates(conn):
@@ -252,7 +268,7 @@ def test_an_insider_post_names_the_person_role_and_dates(conn):
         "💼 Insider sale at AMETEK INC ($AME)\n"
         "David A Zapico (CEO, Director) sold $14.8M (shares × reported price).\n"
         "Traded Nov 3–4 · filed Nov 5 on SEC Form 4.\n"
-        f"{BASE}/tickers/AME?utm_source=x#insiders")
+        f"{BASE}/tickers/AME?utm_source=x#filing-acc-1")
 
 
 def test_an_insider_post_says_late_and_10b5_1_as_filed(conn):

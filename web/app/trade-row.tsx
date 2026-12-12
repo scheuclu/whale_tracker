@@ -15,7 +15,7 @@
 
 import { filedBeforeTrade, monthDay, todayIso } from "@/lib/feed";
 import { assetLabel } from "@/lib/asset-label";
-import { ASSET_TYPE_LABEL, memberHref, memberLabel } from "@/lib/format";
+import { ASSET_TYPE_LABEL, filingAnchor, memberHref, memberLabel } from "@/lib/format";
 import type { TransactionRow } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { MemberAvatar } from "./avatar";
@@ -135,12 +135,26 @@ export function TradeList({ children, className }: { children: React.ReactNode; 
  * One disclosed trade. `subject` picks what the second column names: the
  * asset (a member page — every row is the same member) or the member (a
  * ticker page — every row is the same asset).
+ *
+ * Every row names its filing in `data-filing`; `anchor` also gives the row
+ * the filing's element id, for the first row of each filing in a list
+ * (app/filing-focus.tsx).
  */
-export function TradeRow({ r, subject }: { r: TransactionRow; subject: "asset" | "member" }) {
+export function TradeRow({
+  r,
+  subject,
+  anchor,
+}: {
+  r: TransactionRow;
+  subject: "asset" | "member";
+  anchor?: boolean;
+}) {
   const today = todayIso();
   const traded = monthDay(r.tx_date, today);
   return (
     <li
+      id={anchor ? filingAnchor(r.doc_id) : undefined}
+      data-filing={r.doc_id}
       className={cn(
         "grid items-center gap-x-3 gap-y-1 rounded-[10px] px-2 py-2.5 transition-colors duration-(--dur-fast) hover:bg-foreground/[0.04] focus-within:bg-foreground/[0.04] sm:min-h-11 sm:py-2",
         "grid-cols-[auto_minmax(0,1fr)_auto] [grid-template-areas:'act_subj_amt'_'detail_detail_meta']",
