@@ -132,7 +132,7 @@ function SuggestionCard({
         {s.why ? <p className="text-[13px] text-muted-foreground">{s.why}</p> : null}
         <div className="space-y-2 rounded-xl bg-fill/60 p-3">
           <p className="text-[12px] font-medium uppercase tracking-[0.06em] text-muted-foreground">
-            {s.reply.by === "claude" ? "Reply by Claude" : "Reply from the data"}
+            {s.reply.by === "model" ? "Reply by Gemini" : "Reply from the data"}
             {s.reply.subject ? ` · ${s.reply.subject}` : ""}
             {KIND[s.reply.kind] ? ` · ${KIND[s.reply.kind]}` : ""}
           </p>
@@ -266,7 +266,7 @@ export function ReplyScout({ view }: { view: ScoutView }) {
         <p className="text-[14px] font-semibold text-foreground">
           Accounts it checks every run{" "}
           <span className="font-normal text-muted-foreground">
-            · {accounts.length} · it adds the ones Claude would follow; a removed one stays out
+            · {accounts.length} · it adds the ones Gemini would follow; a removed one stays out
           </span>
         </p>
         {accounts.length ? (

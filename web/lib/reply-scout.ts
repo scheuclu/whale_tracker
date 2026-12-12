@@ -7,7 +7,7 @@ import type { SubscriptionBlobBackend } from "./subscription-store";
  * The reply scout (/admin, `.github/workflows/reply-scout.yml`): every other
  * day a CI job reads recent X posts about congressional and insider trading,
  * grounds each in the site's own figures (`replyDrafts`, the drafts the
- * /admin box writes), asks Claude which posts a reply would add something to
+ * /admin box writes), asks Gemini which posts a reply would add something to
  * and to write that reply, and stores the suggestions for the operator, who
  * posts by hand or not at all. Nothing here posts to X: its API refuses
  * programmatic replies to posts that did not mention the account, and its
@@ -127,8 +127,8 @@ export type ScoutSuggestion = {
   found: string[];
   /** One line for the operator: why this post. */
   why: string;
-  reply: ScoutDraft & { by: "claude" | "data" };
-  /** Set when Claude's text failed a check and the data draft stands in. */
+  reply: ScoutDraft & { by: "model" | "data" };
+  /** Set when the model's text failed a check and the data draft stands in. */
   note: string | null;
   /** The other drafts from the data for the same post. */
   alternatives: ScoutDraft[];
@@ -631,9 +631,11 @@ export function checkReply(
 
 /* --------------------------------------------------------- the estimate */
 
+/** Gemini Flash, roughly: the chat's budget puts 2M tokens at ~$1.50–2 (CLAUDE.md). An estimate, labelled as one. */
+const MODEL_USD_PER_MTOK = 1;
+
 export function estimateCost(postsRead: number, usersRead: number, tokens: { input: number; output: number } | null): number {
-  // Claude Opus 5.5 list price: $4 / $20 per million tokens.
-  const model = tokens ? (tokens.input * 4 + tokens.output * 20) / 1_000_000 : 0;
+  const model = tokens ? ((tokens.input + tokens.output) * MODEL_USD_PER_MTOK) / 1_000_000 : 0;
   return Math.round((postsRead * X_PRICE.post + usersRead * X_PRICE.user + model) * 100) / 100;
 }
 
@@ -715,7 +717,7 @@ export function fakeScout(now: Date, siteOrigin: string): { accounts: ScoutAccou
     run: {
       v: 1,
       at,
-      model: "claude-opus-5-5",
+      model: "gemini-3.8-flash",
       postsRead: 42,
       usersRead: 17,
       modelTokens: { input: 21_000, output: 3_000 },
@@ -732,7 +734,7 @@ export function fakeScout(now: Date, siteOrigin: string): { accounts: ScoutAccou
           metrics: { likes: 850, reposts: 120, replies: 64, impressions: 91_000 },
           found: ["$MSFT"],
           why: "A large account asking exactly what the ticker page answers.",
-          reply: { ...reply, by: "claude" },
+          reply: { ...reply, by: "model" },
           note: null,
           alternatives: [draft("The latest disclosed $MSFT trade in Congress, as filed:", "latest")],
           dismissed: false,

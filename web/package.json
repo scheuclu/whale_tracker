@@ -10,7 +10,6 @@
     "reply-scout": "node --experimental-strip-types --no-warnings --import ./lib/resolve-ts.mjs scripts/reply-scout.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.20.0",
     "@tailwindcss/postcss": "^4.3.3",
     "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.8.2",

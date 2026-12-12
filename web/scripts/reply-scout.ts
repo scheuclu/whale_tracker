@@ -10,20 +10,19 @@
  *   --max-posts N   posts read at most (default 100; X bills each)
  *   --min-likes N   the topic searches' min_likes (default 25)
  *   --fixture F     answer every search with the X response in file F (no X call)
- *   --no-model      skip Claude even with a key (the data drafts only)
+ *   --no-model      skip the model even with a key (the data drafts only)
  *
  * Env: X_API_KEY / X_API_SECRET (app-only bearer token for search),
- * ANTHROPIC_API_KEY (optional: without it the data drafts only),
+ * GEMINI_API_KEY (the pipeline's key; optional: without it the data drafts only),
  * BLOB_READ_WRITE_TOKEN (the store; optional only with --dry-run),
  * NEXT_PUBLIC_SITE_URL (the links in the replies), TELEGRAM_BOT_TOKEN /
  * TELEGRAM_CHAT_ID (optional: tells the operator a run has suggestions).
  * Prints counts only unless --verbose.
  */
 
-import Anthropic from "@anthropic-ai/sdk";
 import { readFileSync } from "node:fs";
 import type { ScoutQuery } from "../lib/reply-scout";
-import { claudeScoutModel, SCOUT_MODEL } from "../lib/reply-scout-model";
+import { geminiScoutModel, SCOUT_MODEL } from "../lib/reply-scout-model";
 import { DEFAULT_MAX_POSTS, DEFAULT_MIN_LIKES, runScout, SearchStop, type SearchFn } from "../lib/reply-scout-run";
 import { siteUrl } from "../lib/site";
 import { vercelSubscriptionBackend } from "../lib/subscription-blob";
@@ -153,14 +152,14 @@ async function main() {
     search = xSearch(await bearer(key, secret));
   }
 
-  const anthropicKey = env("ANTHROPIC_API_KEY");
-  const useModel = !f.noModel && anthropicKey !== null;
-  if (!useModel && !f.noModel) console.log("::warning::ANTHROPIC_API_KEY is not set: the data drafts only, and no new accounts.");
+  const geminiKey = env("GEMINI_API_KEY");
+  const useModel = !f.noModel && geminiKey !== null;
+  if (!useModel && !f.noModel) console.log("::warning::GEMINI_API_KEY is not set: the data drafts only, and no new accounts.");
 
   const result = await runScout({
     backend: blob ? vercelSubscriptionBackend : null,
     search,
-    model: useModel ? claudeScoutModel(new Anthropic({ apiKey: anthropicKey! })) : null,
+    model: useModel ? geminiScoutModel({ apiKey: geminiKey! }) : null,
     modelName: useModel ? SCOUT_MODEL : null,
     now: new Date(),
     log,
@@ -185,7 +184,7 @@ async function main() {
       log(`  reply (${s.reply.by}, ${s.reply.length}/280): ${s.reply.text.replace(/\n/g, " ⏎ ")}`);
       if (s.note) log(`  note: ${s.note}`);
     }
-    if (run.accountsAdded.length) log(`\naccounts added: ${run.accountsAdded.join(", ")}`);
+    if (run.accountsAdded.length) log(`\naccounts ${f.dryRun ? "it would add" : "added"}: ${run.accountsAdded.join(", ")}`);
   }
   if (!f.dryRun && run.suggestions.length) {
     await telegram(

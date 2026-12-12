@@ -33,7 +33,7 @@ import {
   type ScoutPost,
   type ScoutRun,
 } from "./reply-scout.ts";
-import { parseScoutOutput, SCOUT_SYSTEM, scoutUserPrompt, type ModelCandidate, type ScoutModel } from "./reply-scout-model.ts";
+import { geminiScoutModel, parseScoutOutput, SCOUT_MODEL, SCOUT_SYSTEM, scoutUserPrompt, type ModelCandidate, type ScoutModel } from "./reply-scout-model.ts";
 import { runScout, SearchStop, type SearchFn } from "./reply-scout-run.ts";
 import { createMemorySubscriptionBackend } from "./subscription-store.ts";
 
@@ -241,7 +241,7 @@ test("a run is due 40 hours after the last one; a cost is an estimate from the r
   assert.equal(due(hoursAgo(41), NOW), true);
   assert.equal(due("garbage", NOW), true);
   assert.equal(estimateCost(100, 40, null), 0.9);
-  assert.equal(estimateCost(100, 40, { input: 30_000, output: 5_000 }), 0.9 + 0.12 + 0.1);
+  assert.equal(estimateCost(100, 40, { input: 30_000, output: 5_000 }), 0.94);
 });
 
 test("the store: runs are pruned past the keep, a suggestion is dismissed and restored, the list is edited under its ETag", async () => {
@@ -323,7 +323,7 @@ const fakeModel: ScoutModel = async (candidates: ModelCandidate[]) => {
   };
 };
 
-test("a run reads within its budget, writes with Claude, falls back to the data when a reply fails a check, and lists who to follow", async () => {
+test("a run reads within its budget, writes with the model, falls back to the data when a reply fails a check, and lists who to follow", async () => {
   process.env.NEXT_PUBLIC_SITE_URL ??= "https://www.fatcatwatch.com";
   const backend = createMemorySubscriptionBackend();
   await updateAccounts(backend, (s) => addAccount(s, "example_mid", NOW, "admin", "Added by hand."));
@@ -334,18 +334,18 @@ test("a run reads within its budget, writes with Claude, falls back to the data 
     return asked.length === 1 ? fixture() : { data: [] };
   };
   const lines: string[] = [];
-  const r = await runScout({ backend, search, model: fakeModel, modelName: "claude-opus-5-5", now: NOW, log: (l) => lines.push(l), maxPosts: 40 });
+  const r = await runScout({ backend, search, model: fakeModel, modelName: "gemini-3.8-flash", now: NOW, log: (l) => lines.push(l), maxPosts: 40 });
   assert.equal(r.skipped, null);
   const run = r.run!;
   assert.equal(asked[0].label, "accounts 1", "the listed accounts first");
   assert.ok(asked.every((a) => a.maxResults >= 10 && a.maxResults <= 40));
   assert.equal(run.postsRead, 3);
   assert.equal(run.usersRead, 3);
-  assert.equal(run.model, "claude-opus-5-5");
+  assert.equal(run.model, "gemini-3.8-flash");
 
   assert.equal(run.suggestions.length, 2, "the pick outside the batch is dropped");
   const [first, second] = run.suggestions;
-  assert.equal(first.reply.by, "claude");
+  assert.equal(first.reply.by, "model");
   assert.equal(first.note, null);
   assert.ok(first.reply.length <= 280 && first.reply.length === xLength(first.reply.text));
   assert.equal(new URL(first.reply.intent).searchParams.get("in_reply_to"), first.postId);
@@ -384,9 +384,12 @@ test("without a model the data drafts stand, a refused search stops the others, 
   assert.ok(r.run!.suggestions.every((s) => s.reply.by === "data" && s.found.length > 0));
   const texts = r.run!.suggestions.map((s) => s.reply.text);
   assert.equal(new Set(texts).size, texts.length, "no draft twice in a run");
-  assert.deepEqual(r.run!.accountsAdded, []);
+  assert.deepEqual(r.run!.accountsAdded, [], "no model, no new accounts");
   assert.equal(r.pathname, null);
   assert.deepEqual(await listRuns(backend), [], "a dry run writes no run");
+  const dry = await runScout({ backend, search: async () => fixture(), model: fakeModel, modelName: "m", now: NOW, log: () => {}, dryRun: true });
+  assert.deepEqual(dry.run!.accountsAdded, ["example_big"], "a dry run says whom it would add");
+  assert.equal(await backend.readByPath(ACCOUNTS_PATH), null, "and adds no one");
   assert.equal(await backend.readByPath(ACCOUNTS_PATH), null, "nor the list");
 });
 
@@ -426,4 +429,59 @@ test("the model's answer is read defensively", () => {
     })
   );
   assert.deepEqual(r, { picks: [{ postId: "1", why: "w", reply: "r", link: "l" }], accounts: [{ username: "a", track: true, reason: "x" }] });
+});
+
+test("the Gemini call: the pipeline's model, JSON in the schema, and a refusal or cut-off answer throws", async () => {
+  const sent: { url: string; init: RequestInit }[] = [];
+  const answer = (body: unknown, status = 200) =>
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      sent.push({ url: String(url), init: init! });
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+  const candidates: ModelCandidate[] = [
+    {
+      postId: "1",
+      author: { username: "a", name: "A", followers: 1, description: "", tracked: false },
+      postedHoursAgo: 1,
+      metrics: { likes: 1, reposts: 0, replies: 0, impressions: null },
+      text: "t",
+      found: [],
+      facts: [],
+    },
+  ];
+  const ok = geminiScoutModel({
+    apiKey: "test-key",
+    now: () => NOW,
+    fetch: answer({
+      candidates: [
+        {
+          finishReason: "STOP",
+          content: { parts: [{ text: "thinking…", thought: true }, { text: '{"picks":[{"post_id":"1","why":"w","reply":"r","link":"l"}],"accounts":[]}' }] },
+        },
+      ],
+      usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 200, thoughtsTokenCount: 300 },
+    }),
+  });
+  const out = await ok(candidates);
+  assert.deepEqual(out.picks, [{ postId: "1", why: "w", reply: "r", link: "l" }]);
+  assert.deepEqual(out.tokens, { input: 1000, output: 500 }, "thinking counts as output");
+  const { url, init } = sent[0];
+  assert.ok(url.endsWith(`/models/${SCOUT_MODEL}:generateContent`), url);
+  assert.equal((init.headers as Record<string, string>)["x-goog-api-key"], "test-key");
+  const body = JSON.parse(String(init.body));
+  assert.equal(body.generationConfig.responseMimeType, "application/json");
+  assert.equal(body.generationConfig.responseSchema.type, "OBJECT");
+  assert.equal(body.systemInstruction.parts[0].text, SCOUT_SYSTEM);
+  assert.match(body.contents[0].parts[0].text, /^Today is 2026-12-12\./);
+
+  await assert.rejects(geminiScoutModel({ apiKey: "k", fetch: answer({ promptFeedback: { blockReason: "SAFETY" } }) })(candidates), /blocked/);
+  await assert.rejects(
+    geminiScoutModel({ apiKey: "k", fetch: answer({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "{" }] } }] }) })(candidates),
+    /stopped early \(MAX_TOKENS\)/
+  );
+  await assert.rejects(geminiScoutModel({ apiKey: "k", fetch: answer({ error: { status: "RESOURCE_EXHAUSTED" } }, 429) })(candidates), /Gemini 429 RESOURCE_EXHAUSTED/);
+  await assert.rejects(
+    geminiScoutModel({ apiKey: "k", fetch: answer({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "not json" }] } }] }) })(candidates),
+    /not the expected JSON/
+  );
 });

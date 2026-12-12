@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { extractTargets, REPLY_UTM, replyDrafts, replyIntent, X_LIMIT, xLength } from "./reply-drafts.ts";
+import { readFileSync } from "node:fs";
+import { extractTargets, INSIDER_MIN_FILING_USD, REPLY_UTM, replyDrafts, replyIntent, X_LIMIT, xLength } from "./reply-drafts.ts";
 
 /** What no reply may say (CLAUDE.md: a stock's move is never a profit; never accuse). */
 const FORBIDDEN = /\b(profit|profits|returns?|returned|alpha|beat the market|insider trading|corrupt|illegal|crime)\b/i;
@@ -92,4 +93,14 @@ test("a member whose rows are all scanned paper says so, never \"0 tickers\"", a
   assert.ok(activity, r.drafts.map((d) => d.kind).join(", "));
   assert.doesNotMatch(activity.text, /\b0 tickers?\b/);
   assert.match(activity.text, /scanned paper filings/);
+});
+
+test("an insider draft says it counts filings from the ingestion floor up, and the floor matches config.yaml", async () => {
+  const config = readFileSync(new URL("../../config.yaml", import.meta.url), "utf8");
+  const floor = /^\s*min_trade_usd:\s*(\d+)/m.exec(config);
+  assert.ok(floor, "insiders.min_trade_usd in config.yaml");
+  assert.equal(INSIDER_MIN_FILING_USD, Number(floor[1]));
+  const r = await replyDrafts("$MSFT");
+  const insiders = r.drafts.find((d) => d.kind === "insiders");
+  if (insiders) assert.match(insiders.text, /counting filings of \$50k or more/);
 });

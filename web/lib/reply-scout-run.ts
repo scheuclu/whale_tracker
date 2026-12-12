@@ -53,7 +53,7 @@ export type ScoutDeps = {
   /** Null only for a dry run without a Blob token: no list, no history. */
   backend: SubscriptionBlobBackend | null;
   search: SearchFn;
-  /** Null without ANTHROPIC_API_KEY: the data drafts, ranked by engagement, and no new accounts. */
+  /** Null without GEMINI_API_KEY: the data drafts, ranked by engagement, and no new accounts. */
   model: ScoutModel | null;
   modelName: string | null;
   now: Date;
@@ -169,7 +169,7 @@ function suggestion(g: Grounded, why: string, reply: ScoutSuggestion["reply"], n
   };
 }
 
-/** Claude's picks, each reply checked; one that fails is replaced by the data draft and the reason kept. */
+/** The model's picks, each reply checked; one that fails is replaced by the data draft and the reason kept. */
 function fromPicks(picks: ModelPick[], grounded: Grounded[]): ScoutSuggestion[] {
   const out: ScoutSuggestion[] = [];
   const authors = new Set<string>();
@@ -197,14 +197,14 @@ function fromPicks(picks: ModelPick[], grounded: Grounded[]): ScoutSuggestion[] 
             url: p.link,
             length: xLength(text),
             intent: replyIntent(text, p.postId),
-            by: "claude",
+            by: "model",
           },
           null
         )
       );
     } else {
       const d = g.drafts.find((x) => x.url === p.link) ?? g.drafts[0];
-      out.push(suggestion(g, p.why, { ...d, by: "data" }, `Claude's draft was set aside (${reason}); this one is from the data.`));
+      out.push(suggestion(g, p.why, { ...d, by: "data" }, `The model's draft was set aside (${reason}); this one is from the data.`));
     }
   }
   return out;
@@ -298,7 +298,7 @@ export async function runScout(deps: ScoutDeps): Promise<ScoutResult> {
   }
   log(`candidates: ${candidates.length}, with drafts from the data: ${grounded.length}`);
 
-  /* Claude picks and writes; without it, or if it fails, the data drafts. */
+  /* The model picks and writes; without it, or if it fails, the data drafts. */
   let suggestions: ScoutSuggestion[] = [];
   let verdicts: AccountVerdict[] = [];
   let tokens: ScoutRun["modelTokens"] = null;
@@ -323,13 +323,17 @@ export async function runScout(deps: ScoutDeps): Promise<ScoutResult> {
 
   /* The account list: what the run saw, and the authors worth checking again. */
   let added: string[] = [];
+  const suggested = suggestions.map((s) => s.author.username);
+  const apply = (s: typeof store) => applyVerdicts(touchAccounts(s, authorList, [...posts.values()], suggested, now), verdicts, authorList, now);
   if (backend && !deps.dryRun) {
-    const suggested = suggestions.map((s) => s.author.username);
     await updateAccounts(backend, (s) => {
-      const r = applyVerdicts(touchAccounts(s, authorList, [...posts.values()], suggested, now), verdicts, authorList, now);
+      const r = apply(s);
       added = r.added;
       return r.store;
     });
+  } else {
+    // A dry run says whom it would add, and stores nothing.
+    added = apply(store).added;
   }
 
   const run: ScoutRun = {
@@ -347,6 +351,6 @@ export async function runScout(deps: ScoutDeps): Promise<ScoutResult> {
     notes,
   };
   const pathname = backend && !deps.dryRun ? await writeRun(backend, run) : null;
-  log(`suggestions: ${suggestions.length}, accounts added: ${added.length}, estimated cost: $${run.estCostUsd.toFixed(2)}`);
+  log(`suggestions: ${suggestions.length}, accounts ${deps.dryRun ? "it would add" : "added"}: ${added.length}, estimated cost: $${run.estCostUsd.toFixed(2)}`);
   return { run, pathname, skipped: null };
 }

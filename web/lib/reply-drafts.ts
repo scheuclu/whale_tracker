@@ -226,6 +226,13 @@ function tradeAmount(r: Pick<TransactionRow, "amount_min_cents" | "amount_max_ce
 /* --------------------------------------------------------------- the drafts */
 
 const WINDOW_DAYS = 90;
+/**
+ * Form 4 filings are kept only when their open-market rows reach this in one
+ * direction (`insiders.min_trade_usd` in config.yaml; a test reads it), so an
+ * insider count is of those filings: smaller trades are not recorded, and a
+ * draft must not read as if none happened.
+ */
+export const INSIDER_MIN_FILING_USD = 50_000;
 
 async function tickerDrafts(symbol: string): Promise<ReplyDraft[]> {
   const out: ReplyDraft[] = [];
@@ -272,6 +279,7 @@ async function tickerDrafts(symbol: string): Promise<ReplyDraft[]> {
     const bought = value(insiders.buy_value, insiders.unpriced_buys, insiders.buys);
     const sold = value(insiders.sell_value, insiders.unpriced_sells, insiders.sells);
     const values = [bought ? `${bought} bought` : null, sold ? `${sold} sold` : null].filter(Boolean).join(", ");
+    const floor = usd(INSIDER_MIN_FILING_USD * 100); // usd() takes cents
     const issuer = insiders.issuer_name?.replace(/\s*\/[A-Z]*\/?\s*$/i, "").trim() || symbol;
     const trades = [
       insiders.buys ? plural(insiders.buys, "open-market buy") : null,
@@ -281,8 +289,8 @@ async function tickerDrafts(symbol: string): Promise<ReplyDraft[]> {
       .join(" and ");
     out.push(
       fit(tag, "insiders", [
-        `${issuer} insiders filed ${trades} on SEC Form 4 in the last ${WINDOW_DAYS} days${values ? ` (${values}; shares × reported price)` : ""}. Company insiders, not Congress: counted apart.`,
-        `${issuer} insiders filed ${trades} on SEC Form 4 in the last ${WINDOW_DAYS} days${values ? ` (${values}; shares × reported price)` : ""}.`,
+        `${issuer} insiders filed ${trades} on SEC Form 4 in the last ${WINDOW_DAYS} days${values ? ` (${values}; shares × reported price)` : ""}, counting filings of ${floor} or more. Company insiders, not Congress: counted apart.`,
+        `${issuer} insiders filed ${trades} on SEC Form 4 in the last ${WINDOW_DAYS} days${values ? ` (${values}; shares × reported price)` : ""}, counting filings of ${floor} or more.`,
       ], `${path}#insiders`)!
     );
   }

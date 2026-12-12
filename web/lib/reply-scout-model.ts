@@ -1,23 +1,31 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { DEFAULT_CHAT_MODEL } from "./chat-config";
 import { QUOTING_RULES, SITE_NAME } from "./methodology";
 import { MAX_SUGGESTIONS, OWN_USERNAME, type AccountVerdict } from "./reply-scout";
 
 /**
- * The reply scout's one model call (lib/reply-scout.ts): Claude reads the
+ * The reply scout's one model call (lib/reply-scout.ts): Gemini reads the
  * run's candidate posts, each with the drafts the site's own queries wrote
  * for it, picks the few a reply would add something to, writes those
  * replies, and says which authors are worth checking on later runs.
  *
- * Claude writes the words, never the figures: it is given the facts per
+ * The model writes the words, never the figures: it is given the facts per
  * post and told to use only those, and `checkReply` refuses any reply with
  * a figure the facts do not contain, a link that is not one of the post's,
  * a second cashtag or a forbidden word, so the data draft stands in. The
  * data rules are `QUOTING_RULES` from methodology.ts, the same text the
- * chat and the API carry. Pure apart from `claudeScoutModel`, so the tests
- * can read the prompt.
+ * chat and the API carry.
+ *
+ * The key is the pipeline's `GEMINI_API_KEY`, already a repository secret:
+ * one call every other day, outside the poll job, so it cannot eat the
+ * scans' rate limit the way the chat would have (which is why the chat has
+ * its own key). REST, no SDK, like `chat-gemini.ts`; pure apart from the
+ * fetch, so the tests can stand a scripted one in.
  */
 
-export const SCOUT_MODEL = "claude-opus-5-5";
+/** The pipeline's and the chat's model. */
+export const SCOUT_MODEL = DEFAULT_CHAT_MODEL;
+const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
+const TIMEOUT_MS = 180_000;
 
 export type ModelCandidate = {
   postId: string;
@@ -55,6 +63,7 @@ Choosing posts:
 Writing a reply:
 - One or two sentences, plain and friendly, playful at most. Lead with the fact. No greeting, no praise for the post, no emoji, no hashtags, no @-mentions and no links: the link is added after your text. Choose it from that post's facts: the link of the fact your reply uses.
 - Under 220 characters.
+- The facts are what the site has recorded, not everything that happened (insider filings, for one, only from a value floor up). Never tell a poster they are wrong, or that something did not happen, because the facts do not show it.
 - Use only the facts given for that post. Every number you write must appear in those facts exactly as written there: a range stays a range ("$1,001–$15,000", never "$15K" or "up to $15,000"), nothing is rounded, and no number comes from the post itself or from memory.
 - At most one cashtag, and only for a ticker the facts name.
 - A disclosed trade is not evidence of wrongdoing and a late filing is a paperwork fact. Never say or hint otherwise: no "insider trading" about a member, no "corrupt", "crime", "illegal", "scam", "rigged", "suspicious timing".
@@ -68,46 +77,47 @@ ${RULES}
 Accounts:
 For every author in the batch, say whether the scout should check their posts on later runs. True for accounts that post regularly about congressional or insider trading, or about markets with a large following, where these facts would often be relevant. False for one-off posters, accounts that look automated, outrage or partisan accounts, and accounts mostly about other things. Give a short reason.
 
-Answer with JSON in the given schema: "picks" (post_id, why: one short line for the operator, reply, link) and "accounts" (username, track, reason).`;
+Answer with one JSON object: {"picks": [{"post_id", "why" (one short line for the operator), "reply", "link"}], "accounts": [{"username", "track", "reason"}]}.`;
 
+/** Gemini's response schema (its OpenAPI subset: upper-case types, no additionalProperties). */
 export const SCOUT_SCHEMA = {
-  type: "object",
+  type: "OBJECT",
   properties: {
     picks: {
-      type: "array",
+      type: "ARRAY",
       items: {
-        type: "object",
+        type: "OBJECT",
         properties: {
-          post_id: { type: "string" },
-          why: { type: "string" },
-          reply: { type: "string" },
-          link: { type: "string" },
+          post_id: { type: "STRING" },
+          why: { type: "STRING" },
+          reply: { type: "STRING" },
+          link: { type: "STRING" },
         },
         required: ["post_id", "why", "reply", "link"],
-        additionalProperties: false,
+        propertyOrdering: ["post_id", "why", "reply", "link"],
       },
     },
     accounts: {
-      type: "array",
+      type: "ARRAY",
       items: {
-        type: "object",
+        type: "OBJECT",
         properties: {
-          username: { type: "string" },
-          track: { type: "boolean" },
-          reason: { type: "string" },
+          username: { type: "STRING" },
+          track: { type: "BOOLEAN" },
+          reason: { type: "STRING" },
         },
         required: ["username", "track", "reason"],
-        additionalProperties: false,
+        propertyOrdering: ["username", "track", "reason"],
       },
     },
   },
   required: ["picks", "accounts"],
-  additionalProperties: false,
+  propertyOrdering: ["picks", "accounts"],
 } as const;
 
 const n = (v: number) => v.toLocaleString("en-US");
 
-/** The batch, one block per post. Untrusted text is fenced and labelled as such. */
+/** The batch, one block per post. Untrusted text is quoted and labelled as such. */
 export function scoutUserPrompt(candidates: ModelCandidate[], now: Date): string {
   const blocks = candidates.map((c, i) => {
     const a = c.author;
@@ -133,7 +143,7 @@ export function scoutUserPrompt(candidates: ModelCandidate[], now: Date): string
 export function parseScoutOutput(text: string): Omit<ModelOutput, "tokens"> | null {
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""));
   } catch {
     return null;
   }
@@ -152,31 +162,61 @@ export function parseScoutOutput(text: string): Omit<ModelOutput, "tokens"> | nu
   return { picks, accounts };
 }
 
+/** The request body: instructions, the batch, JSON in the schema, high thinking. */
+export function scoutRequest(candidates: ModelCandidate[], now: Date) {
+  return {
+    systemInstruction: { parts: [{ text: SCOUT_SYSTEM }] },
+    contents: [{ role: "user", parts: [{ text: scoutUserPrompt(candidates, now) }] }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      responseSchema: SCOUT_SCHEMA,
+      maxOutputTokens: 16_384,
+      thinkingConfig: { thinkingLevel: "high" },
+    },
+  };
+}
+
+type GeminiResponse = {
+  candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
+  promptFeedback?: { blockReason?: string };
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+};
+
 /**
- * The call: Claude Opus 5.5 at high effort, JSON constrained to the schema,
- * the server-side fallback on (a declined request is re-run on another
- * model inside the same call). A refusal or an unreadable answer throws:
- * the run then falls back to the data drafts and says so.
+ * The call. A refused, cut-off or unreadable answer throws: the run then
+ * falls back to the data drafts and says why. Google's error text names
+ * the project and quota, so only the status goes into the run's notes.
  */
-export function claudeScoutModel(client: Anthropic, now: () => Date = () => new Date()): ScoutModel {
+export function geminiScoutModel(o: {
+  apiKey: string;
+  model?: string;
+  fetch?: typeof fetch;
+  now?: () => Date;
+}): ScoutModel {
+  const doFetch = o.fetch ?? fetch;
+  const url = `${ENDPOINT}/${encodeURIComponent(o.model ?? SCOUT_MODEL)}:generateContent`;
   return async (candidates) => {
-    const response = await client.beta.messages.create({
-      model: SCOUT_MODEL,
-      max_tokens: 16000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      output_config: { effort: "high", format: { type: "json_schema", schema: SCOUT_SCHEMA as unknown as Record<string, unknown> } },
-      system: SCOUT_SYSTEM,
-      messages: [{ role: "user", content: scoutUserPrompt(candidates, now()) }],
+    const res = await doFetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": o.apiKey },
+      body: JSON.stringify(scoutRequest(candidates, (o.now ?? (() => new Date()))())),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (response.stop_reason === "refusal") throw new Error("The model declined the batch.");
-    if (response.stop_reason === "max_tokens") throw new Error("The model's answer was cut off.");
-    const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: { status?: string } } | null;
+      throw new Error(`Gemini ${res.status} ${body?.error?.status ?? ""}`.trim());
+    }
+    const body = (await res.json()) as GeminiResponse;
+    if (body.promptFeedback?.blockReason) throw new Error(`Gemini blocked the batch (${body.promptFeedback.blockReason}).`);
+    const c = body.candidates?.[0];
+    if (c?.finishReason && c.finishReason !== "STOP") throw new Error(`Gemini stopped early (${c.finishReason}).`);
+    const text = (c?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("");
     const parsed = parseScoutOutput(text);
-    if (!parsed) throw new Error("The model's answer was not the expected JSON.");
+    if (!parsed) throw new Error("Gemini's answer was not the expected JSON.");
+    const u = body.usageMetadata ?? {};
     return {
       ...parsed,
-      tokens: { input: response.usage.input_tokens, output: response.usage.output_tokens },
+      tokens: { input: u.promptTokenCount ?? 0, output: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) },
     };
   };
 }

@@ -3,7 +3,7 @@ name: reply-scout
 # Reply suggestions for the X account (web/lib/reply-scout.ts), every other
 # day: read recent X posts about congressional and insider trading (the
 # accounts on the scout's list first, then topic searches), ground each in
-# the site's own figures, and let Claude pick the few a reply would add
+# the site's own figures, and let Gemini pick the few a reply would add
 # something to and write it. The suggestions and the list live in the
 # private Blob store and show on /admin; the operator posts by hand. Nothing
 # here posts to X: its API refuses replies to posts that did not mention the
@@ -15,14 +15,15 @@ name: reply-scout
 # `force` to run now.
 #
 # Cost per run, bounded by --max-posts: X bills $0.005 a post and $0.01 an
-# author returned (each once per UTC day), so 100 posts from ~50 authors is
-# about $1, plus one Claude Opus 5.5 call (~$0.20). The repository is
+# author returned (each once per UTC day), so 100 posts from ~90 authors is
+# about $1.40, plus one Gemini Flash call (a few cents). The repository is
 # public and so is this log: the script prints counts only.
 #
 # Secrets: X_API_KEY / X_API_SECRET (already there for the posts),
-# BLOB_READ_WRITE_TOKEN (the Vercel Blob store's read-write token),
-# ANTHROPIC_API_KEY (without it: the data drafts only, and no new accounts),
-# TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID (a note when a run has suggestions).
+# GEMINI_API_KEY (the pipeline's, already there; one call every other day,
+# outside the poll job), BLOB_READ_WRITE_TOKEN (the Vercel Blob store's
+# read-write token, the one to add), TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
+# (a note when a run has suggestions).
 
 on:
   schedule:
@@ -91,7 +92,7 @@ jobs:
           X_API_KEY: ${{ secrets.X_API_KEY }}
           X_API_SECRET: ${{ secrets.X_API_SECRET }}
           BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           NEXT_PUBLIC_SITE_URL: https://www.fatcatwatch.com
