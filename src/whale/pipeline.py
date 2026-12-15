@@ -1449,10 +1449,10 @@ def _volume_fields(volume: stats.Volume | None) -> dict:
 
 
 def _post_to_x(conn: sqlite3.Connection, config: Config, dry_run: bool = False) -> None:
-    """Mirror the alerts just logged to the public X account (xpost.py).
-    After every message step, so it sees this run's alerts; never raises:
-    a post that fails is tried again next run, and nothing here may cost a
-    Telegram message or the commit."""
+    """Post each finished day's alerts to the public X account as one thread
+    (xpost.py). After every message step; never raises: a post that fails is
+    tried again next run, and nothing here may cost a Telegram message or
+    the commit."""
     if not config.x.enabled:
         return
     try:

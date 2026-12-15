@@ -1,14 +1,16 @@
-"""Public X posts mirror the alert log (xpost.py).
+"""Public X posts mirror the alert log (xpost.py), one thread a day.
 
 The posts follow the range rules like every other surface: summed brackets,
 `≥floor` for the open-ended top bracket, no amount on a transcribed row,
-"shares × reported price" on an insider value. An alert is posted once,
-a failed post is tried again by the next run, and a dry run records nothing.
+"shares × reported price" on an insider value. A finished US-Eastern day is
+one thread: an overview post, then a reply per alert. An alert is posted
+once, a failed reply is tried again by the next run, and a dry run records
+nothing.
 """
 
-from datetime import datetime, timedelta, timezone
-
+import json
 import re
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -334,9 +336,12 @@ def test_one_runs_insider_filings_for_one_issuer_are_one_post(conn):
         f"{BASE}/tickers/APH?utm_source=x#insiders")
     assert xpost.compose(conn, alerts[1], _config()) is None
     assert xpost.compose(conn, alerts[2], _config()) is None
-    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
-    result = xpost.sync(conn, _config(), send=lambda *a: "ok", now=now)
-    assert (result.posted, result.skipped) == (1, 2)
+    # Dec 5 02:08Z is the evening of Dec 4 in New York: that day's thread.
+    _start(conn, "2026-12-03")
+    sent = _Sender()
+    result = xpost.sync(conn, _config(), send=sent, now=datetime(2026, 12, 5, 12, tzinfo=timezone.utc))
+    assert (result.posted, result.skipped) == (2, 2)  # the overview and one reply
+    assert len(sent.posts) == 2 and sent.posts[1][0].startswith("💼 3 insider sales")
 
 
 def test_a_burst_ends_at_a_ten_minute_gap(conn):
@@ -411,8 +416,8 @@ def test_a_watched_filing_is_posted_once_as_the_filing(conn):
     assert text.startswith("🏛 Rep. John J. McGuire III (R-VA5) disclosed 2 trades")
     assert xpost.compose(conn, second, _config()) is None
     assert xpost.compose(conn, replay, _config()) is None
-    result = xpost.sync(conn, _config(), send=lambda *a: "ok")
-    assert (result.posted, result.skipped) == (1, 2)
+    result = _run_day(conn)
+    assert (result.posted, result.skipped) == (2, 2)  # the overview and the filing
 
 
 def test_an_option_alert_leaves_its_filing_to_the_filings_own_post(conn):
@@ -464,6 +469,9 @@ def test_send_post_sends_json_and_returns_the_id():
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         assert xpost.send_post(CREDS, "hi", client) == "1855"
     assert seen["auth"].startswith("OAuth ") and seen["body"] == b'{"text":"hi"}'
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert xpost.send_post(CREDS, "hi", client, reply_to="1855") == "1855"
+    assert json.loads(seen["body"]) == {"text": "hi", "reply": {"in_reply_to_tweet_id": "1855"}}
 
     with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(429, text="Too Many"))) as client:
         with pytest.raises(xpost.XError) as limited:
@@ -481,6 +489,41 @@ def test_send_post_sends_json_and_returns_the_id():
 # --- the step -----------------------------------------------------------------
 
 
+DAY = "2026-12-10"                                       # a Thursday
+DAY_AT = "2026-12-10T15:00:00Z"                           # 10:00 in New York
+MORNING = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)  # 07:00 the next day
+
+
+class _Sender:
+    """A fake `send_post`: records (text, reply_to) and hands out ids, or
+    raises what `fail` returns for a text."""
+
+    def __init__(self, fail=None):
+        self.posts, self.fail = [], fail
+
+    def __call__(self, creds, text, reply_to=None):
+        error = self.fail(text, reply_to) if self.fail else None
+        if error:
+            raise error
+        self.posts.append((text, reply_to))
+        return f"id{len(self.posts)}"
+
+
+def _start(conn, last_day: str, status: str = "start", **extra):
+    db.set_state(conn, xpost.THREAD_STATE, json.dumps({"day": last_day, "status": status, **extra}))
+    conn.commit()
+
+
+def _run_day(conn, config=None, send=None, now=MORNING, **kw):
+    """The run the morning after DAY, threads having started the day before
+    it, with every alert so far logged on DAY."""
+    conn.execute("UPDATE alerts SET fired_at = ? WHERE fired_at > ?", (DAY_AT, "2026-12-12"))
+    conn.commit()
+    if xpost.thread_state(conn) is None:
+        _start(conn, "2026-12-09")
+    return xpost.sync(conn, config or _config(), send=send or _Sender(), now=now, **kw)
+
+
 def _three_clusters(conn):
     return [_alert(conn, stats.CLUSTER_KIND, ticker=t, direction="buy", window_days=90, count=3)
             for t in ("AAA", "BBB", "CCC")]
@@ -490,60 +533,110 @@ def _x_rows(conn):
     return {r["alert_id"]: dict(r) for r in conn.execute("SELECT * FROM x_posts")}
 
 
-def test_each_alert_is_posted_once_oldest_first(conn):
+def test_a_day_is_one_thread_the_overview_then_each_alert_replying_to_the_last(conn):
     alerts = _three_clusters(conn)
-    sent = []
-    result = xpost.sync(conn, _config(), send=lambda creds, text: sent.append(text) or f"id{len(sent)}")
-    assert result.posted == 3 and [t.split()[6] for t in sent] == ["$AAA", "$BBB", "$CCC"]
-    assert _x_rows(conn)[alerts[0]["id"]]["post_id"] == "id1"
-    assert xpost.sync(conn, _config(), send=lambda *a: pytest.fail("posted twice")).posted == 0
-
-
-def test_a_dry_run_composes_the_posts_and_records_nothing(conn):
-    _three_clusters(conn)
-    result = xpost.sync(conn, Config(dashboard_url=BASE), dry_run=True,
-                        send=lambda *a: pytest.fail("a dry run posted"))
-    assert len(result.previews) == 3 and _x_rows(conn) == {}
-
-
-def test_a_failed_post_is_retried_next_run_and_a_rate_limit_stops_the_run(conn):
-    alerts = _three_clusters(conn)
-
-    def flaky(creds, text):
-        if "$AAA" in text:
-            raise xpost.XError("HTTP 503: busy", 503)
-        if "$BBB" in text:
-            raise xpost.XError("HTTP 429: Too Many Requests", 429)
-        return "ok"
-
-    result = xpost.sync(conn, _config(), send=flaky)
-    assert (result.posted, result.failed, result.left) == (0, 2, 1)
+    sent = _Sender()
+    result = _run_day(conn, send=sent)
+    assert result.posted == 4
+    head, *replies = sent.posts
+    assert head[1] is None and head[0].startswith("🐱 Thu Dec 10 at a glance\n")
+    assert [r[0].split()[6] for r in replies] == ["$AAA", "$BBB", "$CCC"]
+    assert [r[1] for r in replies] == ["id1", "id2", "id3"]        # a thread, in order
     rows = _x_rows(conn)
-    assert rows[alerts[0]["id"]]["status"] == "failed" and alerts[2]["id"] not in rows
-    result = xpost.sync(conn, _config(), send=lambda *a: "ok")
-    assert result.posted == 3
+    assert [rows[a["id"]]["post_id"] for a in alerts] == ["id2", "id3", "id4"]
+    state = xpost.thread_state(conn)
+    assert (state["day"], state["status"], state["post_id"], state["last_id"]) == (DAY, "posted", "id1", "id4")
+    assert _run_day(conn, send=_Sender(lambda *a: pytest.fail("posted twice"))).posted == 0
+
+
+def test_the_first_run_posts_nothing_and_threads_start_with_its_own_day(conn):
+    _three_clusters(conn)
+    conn.execute("UPDATE alerts SET fired_at = ?", (DAY_AT,))
+    result = xpost.sync(conn, _config(), send=_Sender(lambda *a: pytest.fail("replayed")), now=MORNING)
+    assert result.posted == 0 and "start with 2026-12-11" in result.summary()
+    assert xpost.thread_state(conn)["day"] == DAY                 # yesterday: done
+    _alert(conn, stats.CLUSTER_KIND, ticker="DDD", direction="buy", window_days=90, count=3)
+    conn.execute("UPDATE alerts SET fired_at = '2026-12-11T15:00:00Z' WHERE ticker = 'DDD'")
+    sent = _Sender()
+    xpost.sync(conn, _config(), send=sent, now=datetime(2026, 12, 12, 12, tzinfo=timezone.utc))
+    assert len(sent.posts) == 2 and "$DDD" in sent.posts[1][0]
+
+
+def test_a_day_is_posted_only_once_it_is_over_in_new_york(conn):
+    _three_clusters(conn)
+    late_evening = datetime(2026, 12, 11, 4, 30, tzinfo=timezone.utc)   # 23:30 on Dec 10 in New York
+    assert _run_day(conn, now=late_evening, send=_Sender(lambda *a: pytest.fail("too early"))).posted == 0
+    assert _run_day(conn, now=datetime(2026, 12, 11, 5, 30, tzinfo=timezone.utc)).posted == 4
+
+
+def test_day_bounds_follow_new_york_across_a_clock_change():
+    assert xpost._day_bounds(datetime(2026, 12, 10).date()) == ("2026-12-10T05:00:00Z", "2026-12-11T05:00:00Z")
+    assert xpost._day_bounds(datetime(2026, 11, 1).date()) == ("2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z")
+
+
+def test_a_dry_run_previews_the_thread_and_records_nothing(conn):
+    _three_clusters(conn)
+    conn.execute("UPDATE alerts SET fired_at = ?", (DAY_AT,))
+    result = xpost.sync(conn, Config(dashboard_url=BASE), dry_run=True, now=MORNING,
+                        send=lambda *a, **k: pytest.fail("a dry run posted"))
+    assert len(result.previews) == 4 and result.previews[0].startswith("🐱 ")
+    assert _x_rows(conn) == {} and xpost.thread_state(conn) is None
+
+
+def test_a_failed_reply_is_retried_at_the_end_of_the_thread_and_a_rate_limit_stops_the_run(conn):
+    alerts = _three_clusters(conn)
+
+    def flaky(text, reply_to):
+        if "$AAA" in text and not text.startswith("🐱"):
+            return xpost.XError("HTTP 503: busy", 503)
+        if "$CCC" in text and not text.startswith("🐱"):
+            return xpost.XError("HTTP 429: Too Many Requests", 429)
+
+    sent = _Sender(flaky)
+    result = _run_day(conn, send=sent)
+    assert (result.posted, result.failed) == (2, 2) and result.stopped  # the overview and $BBB
+    rows = _x_rows(conn)
+    assert rows[alerts[0]["id"]]["status"] == rows[alerts[2]["id"]]["status"] == "failed"
+    sent = _Sender()
+    sent.posts = [None, None]                                  # ids continue from id3
+    result = _run_day(conn, send=sent)
+    assert result.posted == 2
+    assert [p[1] for p in sent.posts[2:]] == ["id2", "id3"]    # after $BBB, then after $AAA
     assert _x_rows(conn)[alerts[0]["id"]]["attempts"] == 2
 
 
-def test_a_post_x_refuses_is_not_sent_again_and_does_not_stop_the_run(conn):
-    alerts = _three_clusters(conn)
-
-    def refuse_first(creds, text):
-        if "$AAA" in text:
-            raise xpost.XError("HTTP 403: Posts are limited to a maximum of one cashtag", 403)
-        return "ok"
-
-    result = xpost.sync(conn, _config(), send=refuse_first)
-    assert (result.posted, result.rejected, result.failed) == (2, 1, 0)
-    assert _x_rows(conn)[alerts[0]["id"]]["status"] == "rejected"
-    assert xpost.sync(conn, _config(), send=lambda *a: pytest.fail("sent again")).posted == 0
-
-
-def test_posts_per_run_are_capped_and_the_rest_wait(conn):
+def test_a_failed_overview_holds_the_replies_until_it_is_posted(conn):
     _three_clusters(conn)
-    result = xpost.sync(conn, _config(max_per_run=2), send=lambda *a: "ok")
-    assert (result.posted, result.left) == (2, 1)
-    assert xpost.sync(conn, _config(max_per_run=2), send=lambda *a: "ok").posted == 1
+    down = _Sender(lambda text, reply_to: xpost.XError("HTTP 503: busy", 503))
+    result = _run_day(conn, send=down)
+    assert (result.posted, result.failed) == (0, 1) and _x_rows(conn) == {}
+    assert xpost.thread_state(conn)["status"] == "failed"
+    sent = _Sender()
+    assert _run_day(conn, send=sent).posted == 4 and sent.posts[0][1] is None
+
+
+def test_a_refused_overview_is_not_sent_again(conn):
+    _three_clusters(conn)
+    refuse = _Sender(lambda text, reply_to: xpost.XError("HTTP 403: duplicate content", 403))
+    assert _run_day(conn, send=refuse).rejected == 1
+    assert xpost.thread_state(conn)["status"] == "rejected"
+    assert _run_day(conn, send=_Sender(lambda *a: pytest.fail("sent again"))).posted == 0
+
+
+def test_a_refused_first_reply_stops_the_thread_but_a_later_one_does_not(conn):
+    _three_clusters(conn)
+    no_replies = _Sender(lambda text, reply_to: reply_to and xpost.XError("HTTP 403: reply not allowed", 403))
+    result = _run_day(conn, send=no_replies)
+    assert (result.posted, result.rejected) == (1, 1) and "reply not allowed" in result.stopped
+
+
+def test_a_refused_later_reply_is_set_aside_and_the_thread_goes_on(conn):
+    alerts = _three_clusters(conn)
+    one = _Sender(lambda text, reply_to: "$BBB" in text and reply_to and xpost.XError("HTTP 403: no", 403))
+    result = _run_day(conn, send=one)
+    assert (result.posted, result.rejected, result.stopped) == (3, 1, None)
+    assert _x_rows(conn)[alerts[1]["id"]]["status"] == "rejected"
+    assert _run_day(conn, send=_Sender(lambda *a: pytest.fail("sent again"))).posted == 0
 
 
 def _insider_buys(conn, values):
@@ -557,57 +650,125 @@ def _insider_buys(conn, values):
     return out
 
 
-def test_a_run_posts_congress_before_form_4_and_the_largest_insider_buy_first(conn):
-    small, large = _insider_buys(conn, [10_000_000, 900_000_000])
+def test_the_thread_runs_congress_first_then_the_largest_insider_buy(conn):
+    _insider_buys(conn, [10_000_000, 900_000_000])
     fid = _member_filing(conn, [dict(action="sale", ticker="PG", **B1)])
-    _alert(conn, stats.FILING_KIND, filing_id=fid)  # logged last, posted first
-    sent = []
-    result = xpost.sync(conn, _config(max_per_run=2), send=lambda creds, text: sent.append(text) or "ok")
-    assert (result.posted, result.left) == (2, 1)
-    assert sent[0].startswith("🏛 ") and "$INB" in sent[1]
+    _alert(conn, stats.FILING_KIND, filing_id=fid)  # logged last, first in the thread
+    sent = _Sender()
+    _run_day(conn, send=sent)
+    replies = [text for text, _ in sent.posts[1:]]
+    assert replies[0].startswith("🏛 ") and "$INB" in replies[1] and "$INA" in replies[2]
 
 
-def test_insider_filings_are_capped_per_rolling_day_and_the_rest_wait(conn):
+def test_the_thread_is_capped_and_the_overview_still_counts_the_whole_day(conn):
     _insider_buys(conn, [100_000_000, 300_000_000, 200_000_000])
-    sent = []
-    send = lambda creds, text: sent.append(text) or "ok"  # noqa: E731
-    result = xpost.sync(conn, _config(max_insider_filings_per_day=2), send=send)
-    assert (result.posted, result.held) == (2, 1)
-    assert ["$INB" in sent[0], "$INC" in sent[1]] == [True, True]
-    # Still held next run: the cap counts the day's posts, not the run's.
-    result = xpost.sync(conn, _config(max_insider_filings_per_day=2), send=send)
-    assert (result.posted, result.held) == (0, 1)
-    # 0 carries no single-insider post at all; clusters and Congress still go.
     _three_clusters(conn)
-    result = xpost.sync(conn, _config(max_insider_filings_per_day=0), send=send)
-    assert (result.posted, result.held) == (3, 1)
+    sent = _Sender()
+    result = _run_day(conn, _config(max_insider_filings_per_day=2, max_replies=4), send=sent)
+    assert (result.posted, result.held) == (5, 2)
+    head = sent.posts[0][0]
+    assert "💼 Insider buys at 3 companies" in head and "Highlights in the thread" in head
+    replies = [text for text, _ in sent.posts[1:]]
+    assert sum("Insider buy" in r for r in replies) == 1 and "$INB" in replies[3]   # 3 clusters, then the largest
+    # Held for good: the thread does not grow on later runs.
+    assert _run_day(conn, _config(max_insider_filings_per_day=2, max_replies=4),
+                    send=_Sender(lambda *a: pytest.fail("grew"))).posted == 0
+    # 0 replies: the overview alone.
+    conn.execute("DELETE FROM x_posts")
+    _start(conn, "2026-12-09")
+    sent = _Sender()
+    _run_day(conn, _config(max_replies=0), send=sent)
+    assert len(sent.posts) == 1
 
 
-def test_a_dry_run_honours_the_insider_cap_and_records_nothing(conn):
-    _insider_buys(conn, [100_000_000, 300_000_000])
-    result = xpost.sync(conn, Config(dashboard_url=BASE, x=XSettings(max_insider_filings_per_day=1)),
-                        dry_run=True, send=lambda *a: pytest.fail("a dry run posted"))
-    assert (len(result.previews), result.held) == (1, 1) and _x_rows(conn) == {}
+def test_a_day_whose_alerts_were_all_posted_one_by_one_gets_no_overview(conn):
+    alerts = _three_clusters(conn)
+    for a in alerts:                      # posted before the step made threads
+        xpost._record(conn, a["id"], "posted", "old", post_id="1")
+    assert _run_day(conn, send=_Sender(lambda *a: pytest.fail("an empty thread"))).posted == 0
+    assert xpost.thread_state(conn)["status"] == "empty"
 
 
-def test_old_alerts_are_not_posted(conn):
+def test_a_day_long_gone_is_left_alone(conn):
     _three_clusters(conn)
-    later = datetime.now(timezone.utc) + timedelta(hours=25)
-    assert xpost.sync(conn, _config(), send=lambda *a: pytest.fail("old news"), now=later).posted == 0
+    _start(conn, "2026-12-05", status="failed")
+    conn.execute("UPDATE alerts SET fired_at = '2026-12-05T15:00:00Z'")
+    conn.commit()
+    result = xpost.sync(conn, _config(), send=_Sender(lambda *a: pytest.fail("old news")), now=MORNING)
+    assert result.posted == 0 and xpost.thread_state(conn)["day"] == DAY   # Dec 9 and 10: nothing for X
 
 
 def test_without_credentials_nothing_is_posted_or_recorded(conn):
     _three_clusters(conn)
-    result = xpost.sync(conn, Config(dashboard_url=BASE, x=XSettings(enabled=True)),
-                        send=lambda *a: pytest.fail("posted without credentials"))
-    assert result.stopped and _x_rows(conn) == {}
+    result = xpost.sync(conn, Config(dashboard_url=BASE, x=XSettings(enabled=True)), now=MORNING,
+                        send=lambda *a, **k: pytest.fail("posted without credentials"))
+    assert result.stopped and _x_rows(conn) == {} and xpost.thread_state(conn) is None
 
 
-def test_an_alert_the_feed_does_not_carry_is_set_aside_once(conn):
+def test_an_alert_the_feed_does_not_carry_is_set_aside_once_and_a_day_of_them_posts_nothing(conn):
     alert = _alert(conn, stats.FILING_KIND)  # no filing: nothing to say
-    result = xpost.sync(conn, _config(), send=lambda *a: pytest.fail("posted"))
+    result = _run_day(conn, send=_Sender(lambda *a: pytest.fail("posted")))
     assert result.skipped == 1 and _x_rows(conn)[alert["id"]]["status"] == "skipped"
-    assert xpost.sync(conn, _config(), send=lambda *a: pytest.fail("posted")).skipped == 0
+    assert xpost.thread_state(conn)["status"] == "empty"
+    assert _run_day(conn, send=_Sender(lambda *a: pytest.fail("posted"))).skipped == 0
+
+
+# --- the overview -------------------------------------------------------------------
+
+
+def test_the_overview_counts_the_day_and_links_the_alert_log(conn):
+    fid = _member_filing(conn, [dict(action="sale", ticker="PG", **B1), dict(action="purchase", ticker="KO", **TOP)])
+    _alert(conn, stats.FILING_KIND, filing_id=fid)
+    _alert(conn, stats.CLUSTER_KIND, ticker="NVDA", direction="buy", window_days=90, count=4)
+    for t in ("BG", "UEC"):
+        _alert(conn, stats.INSIDER_CLUSTER_KIND, ticker=t, direction="buy", window_days=30, count=3)
+    _insider_buys(conn, [100_000_000, 1_120_000_000])
+    sent = _Sender()
+    _run_day(conn, send=sent)
+    head = sent.posts[0][0]
+    assert head == (
+        "🐱 Thu Dec 10 at a glance\n"
+        "🏛 Rep. McGuire disclosed 2 trades\n"
+        "🔥 4 members of Congress bought $NVDA\n"
+        "🔥 Insiders bought together at BG and UEC\n"     # one cashtag a post
+        "💼 Insider buys at 2 companies\n"
+        "Largest buy: $11.2M at Co 1 (INB), shares × reported price\n"
+        "In the thread 🧵\n"
+        f"{BASE}/alerts?utm_source=x")
+    # No congressional sum or midpoint in the overview: the replies carry the ranges.
+    assert "≥" not in head and "–" not in head
+
+
+def test_the_overview_drops_detail_until_it_fits(conn):
+    for i, last in enumerate(["Auchincloss", "Fitzpatrick", "Krishnamoorthi", "Wasserman Schultz", "Malliotakis"]):
+        pid = db.upsert_politician(conn, bioguide_id=f"Z00000{i}", full_name=f"Member {last}", first="Member",
+                                   last=last, chamber="house", party="D", state="NY", district=str(i + 1), active=1)
+        fid = db.insert_filing(conn, chamber="house", doc_id=f"2003{i}", politician_id=pid, filer_name=last,
+                               state_district=f"NY0{i + 1}", filing_type="P", filing_date="2026-12-09", year=2026,
+                               pdf_url="http://x", status="notified", parse_method="text")
+        db.replace_transactions(conn, fid, pid, [{
+            "tx_date": "2026-12-01", "notification_date": None, "owner": None, "asset_name": "Co",
+            "ticker": "PG", "asset_type": "ST", "action": "sale", "amount_min_cents": 100_100,
+            "amount_max_cents": 1_500_000, "amount_exact_cents": None, "amount_raw": "",
+            "description": None, "cap_gains_over_200": None, "raw_text": "", "option_kind": None}])
+        _alert(conn, stats.FILING_KIND, filing_id=fid)
+    for t in ("BGX", "UECX", "BHRB", "ETDX", "LONGX", "MOREX"):
+        _alert(conn, stats.CLUSTER_KIND, ticker=t, direction="sell", window_days=90, count=3)
+    _insider_buys(conn, [100_000_000, 1_120_000_000])
+    sent = _Sender()
+    _run_day(conn, send=sent)
+    head = sent.posts[0][0]
+    assert xpost.weighted_length(head) <= 280
+    assert head.startswith("🐱 Thu Dec 10 at a glance\n🏛 5 members of Congress disclosed 5 trades")
+    assert "Largest buy" not in head and head.endswith(f"Highlights in the thread 🧵\n{BASE}/alerts?utm_source=x")
+
+
+def test_preview_shows_the_latest_days_thread(conn):
+    _three_clusters(conn)
+    conn.execute("UPDATE alerts SET fired_at = ?", (DAY_AT,))
+    out = xpost.preview(conn, _config(), 2)
+    assert [label.split(",")[0] for label, _ in out] == ["overview", "reply 1/3: alert 1 (cluster)",
+                                                         "reply 2/3: alert 2 (cluster)"]
 
 
 def test_the_pipeline_step_is_off_by_default_and_never_raises(conn, monkeypatch):
@@ -623,9 +784,9 @@ def test_the_pipeline_step_is_off_by_default_and_never_raises(conn, monkeypatch)
 
 
 def test_x_settings_are_validated():
-    assert _parse_x(None) == XSettings(enabled=False, max_age_hours=24, max_per_run=5,
-                                       max_insider_filings_per_day=4)
-    assert _parse_x({"enabled": True, "max_per_run": 3}).max_per_run == 3
+    assert _parse_x(None) == XSettings(enabled=False, max_replies=10, max_insider_filings_per_day=4)
+    assert _parse_x({"enabled": True, "max_replies": 3}).max_replies == 3
+    assert _parse_x({"max_replies": 0}).max_replies == 0
     assert _parse_x({"max_insider_filings_per_day": 0}).max_insider_filings_per_day == 0
     for bad in (-1, "many", True):
         with pytest.raises(ConfigError):
@@ -634,10 +795,12 @@ def test_x_settings_are_validated():
         _parse_x({"enabeld": True})
     with pytest.raises(ConfigError):
         _parse_x({"enabled": "false"})
-    with pytest.raises(ConfigError):
-        _parse_x({"max_per_run": 0})
-    with pytest.raises(ConfigError):
-        _parse_x({"max_age_hours": 0})
+    for bad in (-1, "many", True):
+        with pytest.raises(ConfigError):
+            _parse_x({"max_replies": bad})
+    for gone in ("max_per_run", "max_age_hours"):   # the per-alert posts' settings
+        with pytest.raises(ConfigError, match="unknown"):
+            _parse_x({gone: 5})
 
 
 def test_a_fresh_database_has_the_x_posts_table(conn):

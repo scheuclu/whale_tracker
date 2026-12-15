@@ -544,8 +544,7 @@ def _parse_watch(raw: dict, index: int) -> WatchedMember:
 # What the `telegram:` block may say. Same contract as the rules and the
 # watchlist: an unknown key is a typo, and `digest: true` under a misspelt
 # key would read as configured while sending nothing.
-X_KEYS = frozenset({"enabled", "max_age_hours", "max_per_run", "max_insider_filings_per_day",
-                    "weekly_index"})
+X_KEYS = frozenset({"enabled", "max_replies", "max_insider_filings_per_day", "weekly_index"})
 
 
 @dataclass
@@ -555,12 +554,10 @@ class XSettings:
     environment."""
 
     enabled: bool = False
-    # Alerts older than this are old news and are not posted; it is also what
-    # stops the first run after enabling from replaying the history.
-    max_age_hours: float = 24
-    # Posts per run, so a burst of alerts is spread over the next runs.
-    max_per_run: int = 5
-    # Single-insider Form 4 posts per rolling 24 hours (largest first, buys
+    # Replies under a day's overview post (xpost.build_thread), the most
+    # telling first; the overview still counts the whole day.
+    max_replies: int = 10
+    # Single-insider Form 4 replies per day's thread (largest first, buys
     # before sales); the rest stay on the dashboard. They are ~80% of the
     # alert log, and an account that posts every one of them reads as a
     # Form 4 firehose rather than a Congress tracker. 0 posts none.
@@ -582,15 +579,15 @@ def _parse_x(raw) -> XSettings:
     if not isinstance(enabled, bool):
         # As for telegram.digest: bool("false") is True.
         raise ConfigError(f"x.enabled must be true or false, not {enabled!r}")
-    age = _seconds(raw.get("max_age_hours", 24), "x.max_age_hours")
-    if age <= 0:
-        raise ConfigError("x.max_age_hours must be more than 0")
+    raw_replies = raw.get("max_replies", 10)
+    if isinstance(raw_replies, bool):
+        raise ConfigError(f"x.max_replies must be a whole number, not {raw_replies!r}")
     try:
-        per_run = int(raw.get("max_per_run", 5))
+        replies = int(raw_replies)
     except (TypeError, ValueError):
-        raise ConfigError(f"x.max_per_run must be a whole number, not {raw.get('max_per_run')!r}") from None
-    if per_run < 1:
-        raise ConfigError(f"x.max_per_run is {per_run}; it must be at least 1")
+        raise ConfigError(f"x.max_replies must be a whole number, not {raw_replies!r}") from None
+    if replies < 0:
+        raise ConfigError(f"x.max_replies is {replies}; 0 posts the overview alone, it cannot be negative")
     raw_cap = raw.get("max_insider_filings_per_day", 4)
     if isinstance(raw_cap, bool):
         raise ConfigError(f"x.max_insider_filings_per_day must be a whole number, not {raw_cap!r}")
@@ -603,7 +600,7 @@ def _parse_x(raw) -> XSettings:
     weekly = raw.get("weekly_index", False)
     if not isinstance(weekly, bool):
         raise ConfigError(f"x.weekly_index must be true or false, not {weekly!r}")
-    return XSettings(enabled=enabled, max_age_hours=age, max_per_run=per_run,
+    return XSettings(enabled=enabled, max_replies=replies,
                      max_insider_filings_per_day=insider_cap, weekly_index=weekly)
 
 
