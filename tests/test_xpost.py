@@ -549,6 +549,25 @@ def test_a_day_is_one_thread_the_overview_then_each_alert_replying_to_the_last(c
     assert _run_day(conn, send=_Sender(lambda *a: pytest.fail("posted twice"))).posted == 0
 
 
+def test_only_the_overview_carries_a_link(conn):
+    """X bills a post with a link about 13× a plain one: the replies have
+    none, and the room it took goes to the lines it would have dropped."""
+    fid = _member_filing(conn, [dict(action="purchase", ticker=f"T{i}", **B1) for i in range(12)]
+                         + [dict(action="sale", ticker="ZZ", asset_type="GS", **B1)])
+    _alert(conn, stats.FILING_KIND, filing_id=fid)
+    _three_clusters(conn)
+    sent = _Sender()
+    _run_day(conn, send=sent)
+    head, *replies = [text for text, _ in sent.posts]
+    assert head.count("https://") == 1 and head.endswith(f"{BASE}/alerts?utm_source=x")
+    assert replies and not any("http" in r for r in replies)
+    filing = replies[3]                                     # after the three clusters
+    linked = xpost.compose(conn, conn.execute("SELECT * FROM alerts WHERE kind = 'filing'").fetchone(), _config())
+    assert linked.endswith("#filing-20035484") and "more on the page" in linked
+    assert filing.count("\n") > linked.count("\n") - 1    # more lines fit without the link
+    assert "on the page" not in filing and xpost.weighted_length(filing) <= 280
+
+
 def test_the_first_run_posts_nothing_and_threads_start_with_its_own_day(conn):
     _three_clusters(conn)
     conn.execute("UPDATE alerts SET fired_at = ?", (DAY_AT,))
