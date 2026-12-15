@@ -160,12 +160,12 @@ def main(argv: list[str] | None = None) -> int:
                            help="print the Telegram message each match would send")
 
     p_x = sub.add_parser(
-        "x-post", help="post pending alerts to the public X account (see config.yaml `x`)")
+        "x-post", help="post the day's thread to the public X account (see config.yaml `x`)")
     p_x.add_argument("--dry-run", action="store_true",
                      help="print what the next run would post; post and record nothing")
     p_x.add_argument("--preview", type=int, metavar="N",
-                     help="print the posts the latest N alerts would make, whatever their age or "
-                          "state; no network, no writes")
+                     help="print the thread of the latest day with alerts (today so far included): "
+                          "the overview and up to N replies, whatever was posted; no network, no writes")
 
     p_channel = sub.add_parser(
         "channel-post",
@@ -374,8 +374,8 @@ def main(argv: list[str] | None = None) -> int:
         conn = db.connect(config.db_path)
         try:
             if args.preview:
-                for alert_id, kind, text in xpost.preview(conn, config, args.preview):
-                    print(f"\n── alert {alert_id} ({kind}) · {xpost.weighted_length(text)}/280")
+                for label, text in xpost.preview(conn, config, args.preview):
+                    print(f"\n── {label} · {xpost.weighted_length(text)}/280")
                     print(text)
                 # The weekly index post for the latest week the line covers,
                 # posted or not.

@@ -1,11 +1,19 @@
 """Public X posts (@fatcatwatching): the alert log, edited for a public feed.
 
 Every message the pipeline delivers is a row in `alerts` (db.record_alert).
-This step posts the ones a public account should carry as short posts that
-link to the dashboard, and records each attempt in `x_posts`, so an alert is
-posted once and a failed post is tried again by the next run. Telegram is
-untouched: nothing here can hold a message back, and the step never raises
-into the pipeline.
+This step turns one US-Eastern day of them into **one thread**: an overview
+post that says what the day held (members who filed, convergences, insider
+buying and selling, the largest), then one reply per alert the public account
+carries, each a short post linking to the dashboard. The thread goes out on
+the first run after the day ends, so the overview counts the whole day: an X
+post cannot be edited through the API, and runs come only three or four times
+a day. Asked for on 2026-12-15, when the account posted 4-10 separate posts a
+day ("one post for all filings of that day, the rest comments on it"). Each
+reply is recorded in `x_posts` (so an alert is posted once and a failed reply
+is tried again by the next run, at the end of the thread); the overview is
+not an alert, and lives in `sync_state` (`THREAD_STATE`). Telegram and the
+public channel stay real-time and untouched: nothing here can hold a message
+back, and the step never raises into the pipeline.
 
 The posts follow the rules every other surface follows (CLAUDE.md):
 amounts are the disclosed ranges, an open-ended top bracket is `≥floor`,
@@ -30,17 +38,17 @@ What the feed carries, and why it is not every alert:
 - Insider filings for one issuer and direction that one run logged (a burst:
   Amphenol's three executives, the Batista brothers) are one post, carried
   by the first alert of the burst; the others are set aside.
-- At most `x.max_insider_filings_per_day` single-insider posts a rolling day.
-  They are ~80% of the alert log. Each run posts in priority order —
-  congressional clusters, congressional filings, insider clusters, insider
-  buys, insider sales, largest first — so a busy Form 4 night never crowds
-  out a member's filing. An insider filing over the cap waits, and is old
-  news after `x.max_age_hours`.
+- The thread runs in priority order — congressional clusters, congressional
+  filings, insider clusters, insider buys, insider sales, largest first — so
+  a busy Form 4 day never pushes a member's filing down the thread. At most
+  `x.max_insider_filings_per_day` single-insider replies (they are ~80% of
+  the alert log) and `x.max_replies` replies in all; the overview counts the
+  whole day and says how many are in the thread.
 - Not posted: the `late_filing` marker (the filing's own post says it was
-  late) and a filing alert with no rows (a scan nobody could read). Alerts
-  older than `x.max_age_hours` are old news and are left alone, which is also
-  what keeps the first run after `x.enabled` is turned on from replaying the
-  history.
+  late) and a filing alert with no rows (a scan nobody could read). A day
+  further back than `THREAD_MAX_AGE_DAYS` is old news and is left alone, and
+  the first run of this step starts with the day it runs on, so nothing from
+  before is replayed.
 
 One cashtag per post: X refuses a second one (403), so the first, the post's
 subject, keeps its `$`. No hashtags and no @-mentions: X's automation rules
@@ -758,11 +766,18 @@ def oauth_header(method: str, url: str, creds: Credentials, nonce: str | None = 
     return "OAuth " + ", ".join(f'{_quote(k)}="{_quote(v)}"' for k, v in sorted(oauth.items()))
 
 
-def send_post(creds: Credentials, text: str, client: httpx.Client | None = None) -> str:
-    """Post `text`; returns X's id for it, or raises XError."""
+def send_post(creds: Credentials, text: str, client: httpx.Client | None = None,
+              reply_to: str | None = None) -> str:
+    """Post `text`, as a reply to our own post `reply_to` when given; returns
+    X's id for it, or raises XError. Since 2026-02 the API refuses a
+    programmatic reply to another account's post unless it mentioned or
+    quoted us; a reply in our own thread is ours to make."""
+    body: dict = {"text": text}
+    if reply_to:
+        body["reply"] = {"in_reply_to_tweet_id": reply_to}
     http = client if client is not None else httpx.Client(timeout=30)
     try:
-        res = http.post(POST_URL, json={"text": text},
+        res = http.post(POST_URL, json=body,
                         headers={"Authorization": oauth_header("POST", POST_URL, creds)})
     except httpx.HTTPError as exc:
         raise XError(f"request failed: {exc}") from exc
@@ -777,7 +792,17 @@ def send_post(creds: Credentials, text: str, client: httpx.Client | None = None)
         raise XError(f"unexpected reply: {res.text[:300]}", res.status_code) from exc
 
 
-# --- the step -----------------------------------------------------------------
+# --- the daily thread -----------------------------------------------------------
+
+# sync_state key: the day whose thread the step last worked on, JSON {day,
+# status, post_id (the overview), last_id (the thread's last post), text, at,
+# error}. status: `start` (the day before the step first ran: nothing to
+# post), `empty` (nothing the feed carries), `posted`, `failed` (the overview
+# is tried again next run), `rejected` (X refused it: not sent again).
+THREAD_STATE = "x_thread"
+# A day further back than this many days before yesterday is old news: its
+# overview is not posted, and its failed replies are not tried again.
+THREAD_MAX_AGE_DAYS = 1
 
 
 @dataclass
@@ -789,41 +814,48 @@ class Result:
     held: int = 0
     left: int = 0
     stopped: str | None = None
+    threads: list[str] = field(default_factory=list)
     previews: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
-        out = (f"{self.posted} posted, {self.failed} failed, {self.rejected} rejected by X, "
-               f"{self.skipped} not for X, {self.held} insider filings over the day's cap, "
-               f"{self.left} left for the next run")
+        out = (f"{'; '.join(self.threads) or 'no thread due'}; {self.posted} posted, "
+               f"{self.failed} failed, {self.rejected} rejected by X, {self.skipped} not for X, "
+               f"{self.held} over the day's caps")
         return out + (f"; stopped: {self.stopped}" if self.stopped else "")
 
 
-def pending(conn: sqlite3.Connection, max_age_hours: float, now: datetime | None = None) -> list:
-    """Alerts of a posted kind, young enough, not yet posted or set aside."""
-    now = now or datetime.now(timezone.utc)
-    since = (now - timedelta(hours=max_age_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+@dataclass
+class Thread:
+    """One US-Eastern day on X: the overview and its replies."""
+    day: date
+    items: list[tuple]                       # (alert, text): everything the feed carries, priority order
+    replies: list[tuple]                     # (alert, text): the ones in the thread
+    unposted: list = field(default_factory=list)   # alerts the feed does not carry
+    head: str | None = None
+
+
+def eastern_day(t: datetime) -> date:
+    return t.astimezone(stats.EASTERN).date()
+
+
+def _day_bounds(day: date) -> tuple[str, str]:
+    """The UTC instants a US-Eastern day starts and ends, as `fired_at` is stored."""
+    start = datetime(day.year, day.month, day.day, tzinfo=stats.EASTERN)
+    end = start + timedelta(days=1)
+    end = datetime(end.year, end.month, end.day, tzinfo=stats.EASTERN)  # a DST day is 23 or 25 hours
+    return _iso(start), _iso(end)
+
+
+def _day_alerts(conn: sqlite3.Connection, day: date) -> list:
+    since, until = _day_bounds(day)
     marks = ", ".join("?" for _ in POSTED_KINDS)
     return conn.execute(
-        f"""SELECT a.* FROM alerts a LEFT JOIN x_posts x ON x.alert_id = a.id
-            WHERE a.kind IN ({marks}) AND a.fired_at >= ?
-              AND (x.alert_id IS NULL OR x.status = 'failed')
-            ORDER BY a.fired_at, a.id""", (*POSTED_KINDS, since)).fetchall()
-
-
-def _record(conn, alert_id: int, status: str, text: str | None, post_id: str | None = None,
-            error: str | None = None) -> None:
-    conn.execute(
-        """INSERT INTO x_posts (alert_id, status, post_id, text, attempts, error, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(alert_id) DO UPDATE SET status = excluded.status, post_id = excluded.post_id,
-             text = excluded.text, attempts = x_posts.attempts + excluded.attempts,
-             error = excluded.error, updated_at = excluded.updated_at""",
-        (alert_id, status, post_id, text, 0 if status == "skipped" else 1, error, db.now_iso()))
-    conn.commit()
+        f"""SELECT * FROM alerts WHERE kind IN ({marks}) AND fired_at >= ? AND fired_at < ?
+            ORDER BY fired_at, id""", (*POSTED_KINDS, since, until)).fetchall()
 
 
 def _priority(alert) -> tuple:
-    """The order a run posts in: Congress before Form 4, a convergence before
+    """The order of a thread: Congress before Form 4, a convergence before
     a single filing, an insider purchase (the scarcer signal) before a sale,
     the largest insider filing first, otherwise the oldest first."""
     kind = alert["kind"]
@@ -839,68 +871,359 @@ def _priority(alert) -> tuple:
     return (tier, size, alert["fired_at"], alert["id"])
 
 
-def _insider_filings_posted(conn: sqlite3.Connection, now: datetime) -> int:
-    """Insider filing posts made in the 24 hours before `now`."""
-    return conn.execute(
-        """SELECT COUNT(*) FROM x_posts x JOIN alerts a ON a.id = x.alert_id
-           WHERE a.kind = ? AND x.status = 'posted' AND x.updated_at >= ?""",
-        (stats.INSIDER_FILING_KIND, _iso(now - timedelta(hours=24)))).fetchone()[0]
+def build_thread(conn: sqlite3.Connection, config: Config, day: date) -> Thread:
+    """The day's thread: what the feed carries, in priority order, cut to the
+    caps (`x.max_insider_filings_per_day`, `x.max_replies`), and the overview
+    of all of it. Deterministic for a day that is over, so a later run that
+    retries a failed reply picks the same thread."""
+    items, unposted = [], []
+    for alert in sorted(_day_alerts(conn, day), key=_priority):
+        text = compose(conn, alert, config)
+        if text is None:
+            unposted.append(alert)
+        else:
+            items.append((alert, text))
+    replies, insiders = [], 0
+    for alert, text in items:
+        if alert["kind"] == stats.INSIDER_FILING_KIND:
+            if insiders >= config.x.max_insider_filings_per_day:
+                continue
+            insiders += 1
+        if len(replies) >= config.x.max_replies:
+            continue
+        replies.append((alert, text))
+    thread = Thread(day, items, replies, unposted)
+    thread.head = compose_overview(conn, config, thread) if items else None
+    return thread
+
+
+# --- the overview -------------------------------------------------------------
+
+
+def _member_short(conn, filing_id: int) -> tuple[str, str] | None:
+    """(`Rep. Taylor`, a key for counting members) for a congressional filing."""
+    row = conn.execute(
+        """SELECT f.filer_name, f.chamber, f.politician_id, p.last, p.chamber AS member_chamber
+           FROM filings f LEFT JOIN politicians p ON p.id = f.politician_id WHERE f.id = ?""",
+        (filing_id,)).fetchone()
+    if row is None:
+        return None
+    title = "Sen." if (row["member_chamber"] or row["chamber"]) == "senate" else "Rep."
+    last = row["last"] or (row["filer_name"] or "").split()[-1:] or ["?"]
+    last = last if isinstance(last, str) else last[0]
+    return f"{title} {last}", str(row["politician_id"] or row["filer_name"])
+
+
+def _names(labels: list[str], room: int) -> str:
+    """`Rep. Taylor, Sen. Moran and 2 more`: as many as fit in `room`
+    characters, the rest counted."""
+    for keep in range(len(labels), 0, -1):
+        shown, rest = labels[:keep], len(labels) - keep
+        if rest:
+            text = f"{', '.join(shown)} and {rest} more"
+        elif len(shown) > 1:
+            text = f"{', '.join(shown[:-1])} and {shown[-1]}"
+        else:
+            text = shown[0]
+        if len(text) <= room:
+            return text
+    return f"{labels[0]} and {len(labels) - 1} more"
+
+
+def _congress_line(conn, items: list[tuple]) -> str | None:
+    filings = [a for a, _ in items if a["kind"] == stats.FILING_KIND or a["kind"] in _PER_TRADE_KINDS]
+    if not filings:
+        return None
+    members: dict[str, str] = {}
+    trades = 0
+    for a in filings:
+        who = _member_short(conn, a["filing_id"])
+        if who:
+            members.setdefault(who[1], who[0])
+        trades += conn.execute("SELECT COUNT(*) FROM transactions WHERE filing_id = ?",
+                               (a["filing_id"],)).fetchone()[0]
+    labels = list(members.values())
+    what = _plural(trades, "trade")
+    if len(labels) == 1:
+        return f"🏛 {labels[0]} disclosed {what}"
+    return f"🏛 {len(labels)} members of Congress disclosed {what}: {_names(labels, 70)}"
+
+
+def _cluster_lines(conn, items: list[tuple]) -> list[str]:
+    """A line per congressional convergence (`🔥 4 members of Congress
+    bought $NVDA`: rare, and the account's subject), and the insider ones
+    together, by direction (`🔥 Insiders bought together at $BG, UEC and
+    BHRB`): there can be five a day."""
+    lines, insider = [], {"bought": [], "sold": []}
+    for alert, _ in items:
+        side = SIDE.get(alert["direction"] or "")
+        symbol = alert["ticker"]
+        if not side or not symbol:
+            continue
+        if alert["kind"] == stats.CLUSTER_KIND:
+            lines.append(f"🔥 {alert['politician_count']} members of Congress {side} {cashtag(symbol)}")
+        elif alert["kind"] == stats.INSIDER_CLUSTER_KIND:
+            if _CIK_RE.fullmatch(symbol):
+                issuer = conn.execute("SELECT issuer_name FROM insider_filings WHERE issuer_cik = ? "
+                                      "ORDER BY filing_date DESC LIMIT 1", (symbol,)).fetchone()
+                symbol = (issuer_label(issuer["issuer_name"]) if issuer else None) or symbol
+            else:
+                symbol = cashtag(symbol)
+            insider[side].append(symbol)
+    for side, symbols in insider.items():
+        if symbols:
+            lines.append(f"🔥 Insiders {side} together at {_names(symbols, 60)}")
+    return lines
+
+
+def _insider_lines(conn, items: list[tuple], replies: list[tuple]) -> list[str]:
+    """`💼 Insider buys at 6 companies, sales at 2` over the day, and the
+    largest in the thread, as shares × reported price. Counted by post (one
+    issuer and direction a burst), so a board buying together is one
+    company, not five."""
+    posts = [a for a, _ in items if a["kind"] == stats.INSIDER_FILING_KIND]
+    if not posts:
+        return []
+    buys = sum(1 for a in posts if a["direction"] == "buy")
+    sells = len(posts) - buys
+    parts = []
+    if buys:
+        parts.append(f"buys at {_plural(buys, 'company', 'companies')}")
+    if sells:
+        parts.append(f"sales at {sells if buys else _plural(sells, 'company', 'companies')}")
+    lines = [f"💼 Insider {', '.join(parts)}"]
+    best, best_value = None, 0
+    for a in (a for a, _ in replies if a["kind"] == stats.INSIDER_FILING_KIND):
+        burst = _insider_burst(conn, a) or [a]
+        values = [b["volume_min_cents"] for b in burst]
+        if any(v is None for v in values):
+            continue
+        if sum(values) > best_value:
+            best, best_value = a, sum(values)
+    if best is not None:
+        filing = conn.execute("SELECT issuer_name, ticker FROM insider_filings WHERE id = ?",
+                              (best["insider_filing_id"],)).fetchone()
+        if filing is not None:
+            symbol = filing["ticker"]
+            issuer = issuer_label(filing["issuer_name"]) or symbol
+            where = f"{issuer} ({cashtag(symbol)})" if symbol and issuer != symbol and not _CIK_RE.fullmatch(symbol) else issuer
+            verb = "buy" if best["direction"] == "buy" else "sale"
+            lines.append(f"Largest {verb}: {volume_text(best_value, best_value)} at {where}, "
+                         f"shares × reported price")
+    return lines
+
+
+def compose_overview(conn: sqlite3.Connection, config: Config, thread: Thread) -> str | None:
+    """The day's first post: what the day held, then a pointer to the thread
+    and a link to the alert log. Counts and names only, plus the largest
+    insider value as computed: a sum of congressional brackets belongs to
+    the replies, which say what it is made of. When it does not fit X's 280,
+    the largest insider value goes first, then the members' names, then
+    convergence lines from the last."""
+    base = config.dashboard_url
+    if not base or not thread.items:
+        return None
+    d = thread.day
+    clusters = _cluster_lines(conn, thread.items)
+    congress = _congress_line(conn, thread.items)
+    insiders = _insider_lines(conn, thread.items, thread.replies)
+    pointer = ("In the thread 🧵" if len(thread.replies) == len(thread.items)
+               else "Highlights in the thread 🧵")
+    url = _link(base, "/alerts")
+
+    def build(largest: bool, names: bool, n_clusters: int) -> str:
+        lines = [f"🐱 {d:%a} {d:%b} {d.day} at a glance"]
+        if congress:
+            lines.append(congress if names else congress.split(":")[0])
+        lines.extend(clusters[:n_clusters])
+        if insiders:
+            lines.extend(insiders if largest else insiders[:1])
+        lines += [pointer, url]
+        return one_cashtag("\n".join(lines))
+
+    shown = len(clusters)
+    attempts = [(True, True, shown), (False, True, shown), (False, False, shown)]
+    attempts += [(False, False, n) for n in range(shown - 1, -1, -1)]
+    for args in attempts:
+        text = build(*args)
+        if weighted_length(text) <= MAX_WEIGHT:
+            return text
+    return text
+
+
+# --- the step -----------------------------------------------------------------
+
+
+def _record(conn, alert_id: int, status: str, text: str | None, post_id: str | None = None,
+            error: str | None = None) -> None:
+    conn.execute(
+        """INSERT INTO x_posts (alert_id, status, post_id, text, attempts, error, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(alert_id) DO UPDATE SET status = excluded.status, post_id = excluded.post_id,
+             text = excluded.text, attempts = x_posts.attempts + excluded.attempts,
+             error = excluded.error, updated_at = excluded.updated_at""",
+        (alert_id, status, post_id, text, 0 if status == "skipped" else 1, error, db.now_iso()))
+    conn.commit()
+
+
+def thread_state(conn: sqlite3.Connection) -> dict | None:
+    raw = db.get_state(conn, THREAD_STATE)
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _save_state(conn: sqlite3.Connection, state: dict) -> None:
+    db.set_state(conn, THREAD_STATE, json.dumps(state))
+    conn.commit()
+
+
+def due_days(state: dict | None, now: datetime) -> list[date]:
+    """The days to work on this run, oldest first: every finished day after
+    the last one worked on, back to THREAD_MAX_AGE_DAYS before yesterday, and
+    that last one again while its thread is open (its overview failed, or a
+    reply may wait to be retried)."""
+    yesterday = eastern_day(now) - timedelta(days=1)
+    oldest = yesterday - timedelta(days=THREAD_MAX_AGE_DAYS)
+    if state is None:
+        return []
+    last = date.fromisoformat(state["day"])
+    days = []
+    if last >= oldest and state.get("status") in ("posted", "failed"):
+        days.append(last)
+    day = max(last + timedelta(days=1), oldest)
+    while day <= yesterday:
+        days.append(day)
+        day += timedelta(days=1)
+    return days
 
 
 def sync(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
          send=send_post, now: datetime | None = None) -> Result:
-    """Post what is pending in priority order (`_priority`), at most
-    `x.max_per_run`, and at most `x.max_insider_filings_per_day` insider
-    filings in any 24 hours: one over the cap waits for a later run and is
-    left alone once it is `x.max_age_hours` old. A dry run composes the same
-    posts and records nothing."""
+    """Post each finished day's thread once: the overview, then a reply per
+    alert in `build_thread`'s order, each to the thread's last post. A reply
+    that failed is tried again next run while the day is young enough; one X
+    refused is not. A dry run previews the threads that are due (yesterday's
+    on a first run) and records nothing; a real first run records only where
+    to start, today."""
     result = Result()
-    settings = config.x
     now = now or datetime.now(timezone.utc)
     creds = Credentials.from_config(config)
     if creds is None and not dry_run:
         result.stopped = "X credentials not set (X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET)"
         return result
-    queue = sorted(pending(conn, settings.max_age_hours, now), key=_priority)
-    insider_room = settings.max_insider_filings_per_day - _insider_filings_posted(conn, now)
-    for i, alert in enumerate(queue):
-        if result.posted + result.failed + result.rejected >= settings.max_per_run:
-            result.left = len(queue) - i
-            break
-        text = compose(conn, alert, config)
-        if text is None:
-            result.skipped += 1
-            if not dry_run:
-                _record(conn, alert["id"], "skipped", None)
-            continue
-        insider = alert["kind"] == stats.INSIDER_FILING_KIND
-        if insider and insider_room <= 0:
-            result.held += 1
-            continue
-        if insider:
-            insider_room -= 1
+    state = thread_state(conn)
+    if state is None:
+        yesterday = eastern_day(now) - timedelta(days=1)
         if dry_run:
-            result.previews.append(text)
-            result.posted += 1
-            continue
+            state = {"day": (yesterday - timedelta(days=1)).isoformat(), "status": "start"}
+        else:
+            _save_state(conn, {"day": yesterday.isoformat(), "status": "start", "at": _iso(now)})
+            result.threads.append(f"first run: threads start with {eastern_day(now)}")
+            return result
+    for day in due_days(state, now):
+        state = _sync_day(conn, config, day, state, result, dry_run, send, creds, now)
+        if result.stopped:
+            break
+    return result
+
+
+def _sync_day(conn, config: Config, day: date, state: dict, result: Result, dry_run: bool,
+              send, creds, now: datetime) -> dict:
+    thread = build_thread(conn, config, day)
+    label = f"{day:%b} {day.day}"
+    same = state.get("day") == day.isoformat()
+    if not dry_run:
+        for alert in thread.unposted:
+            if not _x_status(conn, alert["id"]):
+                _record(conn, alert["id"], "skipped", None)
+                result.skipped += 1
+    in_thread = {a["id"] for a, _ in thread.replies}
+    result.held += sum(1 for a, _ in thread.items if a["id"] not in in_thread)
+    if thread.head is None:
+        result.threads.append(f"{label}: nothing for X")
+        state = {"day": day.isoformat(), "status": "empty", "at": _iso(now)}
+        if not dry_run:
+            _save_state(conn, state)
+        return state
+
+    if dry_run:
+        posted = same and state.get("status") == "posted"
+        texts = [] if posted else [thread.head]
+        texts += [text for alert, text in thread.replies if _x_status(conn, alert["id"]) in (None, "failed")]
+        result.previews.extend(texts)
+        result.posted += len(texts)
+        result.threads.append(f"{label}: {'' if posted else 'overview and '}"
+                              f"{len(texts) - (0 if posted else 1)} replies (dry run)")
+        return state
+
+    waiting = [a for a, _ in thread.replies if _x_status(conn, a["id"]) in (None, "failed")]
+    if thread.replies and not waiting and not (same and state.get("status") == "posted"):
+        # Every reply went out before this thread existed (the day the
+        # step switched from one post per alert): an overview now would
+        # point at a thread that is not there.
+        result.threads.append(f"{label}: already posted alert by alert")
+        state = {"day": day.isoformat(), "status": "empty", "at": _iso(now)}
+        _save_state(conn, state)
+        return state
+
+    if not (same and state.get("status") == "posted"):
+        # A new day, or this day's overview failed last run (due_days).
+        state = {"day": day.isoformat(), "text": thread.head, "at": _iso(now)}
         try:
-            post_id = send(creds, text)
+            post_id = send(creds, thread.head)
         except XError as exc:
+            state.update(status="rejected" if exc.rejected else "failed", error=str(exc)[:300])
+            _save_state(conn, state)
             if exc.rejected:
                 result.rejected += 1
             else:
                 result.failed += 1
-            _record(conn, alert["id"], "rejected" if exc.rejected else "failed", text, error=str(exc)[:300])
-            log.warning("x: alert %s not posted: %s", alert["id"], exc)
+            result.threads.append(f"{label}: overview {state['status']}")
+            log.warning("x: overview for %s not posted: %s", day, exc)
             if exc.stops_run:
                 result.stopped = str(exc)[:160]
-                result.left = len(queue) - i - 1
+            return state
+        state.update(status="posted", post_id=post_id, last_id=post_id)
+        _save_state(conn, state)
+        result.posted += 1
+        log.info("x: posted the overview for %s as %s", day, post_id)
+
+    replied = sum(1 for a, _ in thread.replies if _x_status(conn, a["id"]) == "posted")
+    sent = 0
+    for alert, text in thread.replies:
+        if _x_status(conn, alert["id"]) not in (None, "failed"):
+            continue
+        try:
+            post_id = send(creds, text, reply_to=state["last_id"])
+        except XError as exc:
+            _record(conn, alert["id"], "rejected" if exc.rejected else "failed", text, error=str(exc)[:300])
+            if exc.rejected:
+                result.rejected += 1
+            else:
+                result.failed += 1
+            log.warning("x: reply for alert %s not posted: %s", alert["id"], exc)
+            if exc.stops_run or (exc.rejected and not replied):
+                # A refused first reply may be X refusing replies at all: one
+                # refusal a run, not one per alert, until someone looks.
+                result.stopped = str(exc)[:160]
                 break
             continue
         _record(conn, alert["id"], "posted", text, post_id=post_id)
+        state["last_id"] = post_id
+        _save_state(conn, state)
+        replied += 1
+        sent += 1
         result.posted += 1
-        log.info("x: posted alert %s as %s", alert["id"], post_id)
-    return result
+    result.threads.append(f"{label}: thread of {replied} of {len(thread.replies)} replies"
+                          + (f" ({sent} this run)" if sent else ""))
+    return state
+
+
+def _x_status(conn, alert_id: int) -> str | None:
+    row = conn.execute("SELECT status FROM x_posts WHERE alert_id = ?", (alert_id,)).fetchone()
+    return row["status"] if row else None
 
 
 # --- the weekly index post ----------------------------------------------------
@@ -1012,17 +1335,25 @@ def sync_index(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
     return f"posted week of {monday}"
 
 
-def preview(conn: sqlite3.Connection, config: Config, limit: int) -> list[tuple[int, str, str]]:
-    """The posts the latest `limit` postable alerts would make, whatever their
-    age or state: (alert id, kind, text). For reviewing the wording."""
-    marks = ", ".join("?" for _ in POSTED_KINDS)
-    rows = conn.execute(f"SELECT * FROM alerts WHERE kind IN ({marks}) ORDER BY fired_at DESC, id DESC",
-                        POSTED_KINDS).fetchall()
-    out = []
-    for alert in rows:
-        text = compose(conn, alert, config)
-        if text is not None:
-            out.append((alert["id"], alert["kind"], text))
-        if len(out) >= limit:
-            break
+def preview(conn: sqlite3.Connection, config: Config, limit: int,
+            day: date | None = None) -> list[tuple[str, str]]:
+    """The thread of `day` (default: the latest US-Eastern day with an alert
+    the feed carries, today included, whatever was posted): (label, text) for
+    the overview and up to `limit` replies. For reviewing the wording."""
+    if day is None:
+        marks = ", ".join("?" for _ in POSTED_KINDS)
+        rows = conn.execute(f"SELECT * FROM alerts WHERE kind IN ({marks}) ORDER BY fired_at DESC, id DESC",
+                            POSTED_KINDS).fetchall()
+        for alert in rows:
+            if compose(conn, alert, config) is not None:
+                day = eastern_day(_parse_utc(alert["fired_at"]))
+                break
+    if day is None:
+        return []
+    thread = build_thread(conn, config, day)
+    if thread.head is None:
+        return []
+    out = [(f"overview, {day:%a} {day:%b} {day.day}", thread.head)]
+    for i, (alert, text) in enumerate(thread.replies[:limit], 1):
+        out.append((f"reply {i}/{len(thread.replies)}: alert {alert['id']} ({alert['kind']})", text))
     return out

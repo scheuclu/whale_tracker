@@ -637,21 +637,47 @@ parser stays faithful to the PDF and the UI flags the row rather than
   scheduled job cannot persist. Secrets `X_API_KEY`, `X_API_SECRET`,
   `X_ACCESS_TOKEN`, `X_ACCESS_TOKEN_SECRET` in sops and GitHub Actions.
 - **An edited view of the alert log, not a delivery path.** `xpost.sync`
-  runs after every message step and posts `alerts` rows it has not handled,
-  recording each in `x_posts` (schema 18): posted, failed (tried again next
-  run), rejected, or skipped (not for the feed). Telegram never waits on it
-  and it never raises into the run. A dry run composes the posts and records
-  nothing.
+  runs after every message step, never raises into the run, and Telegram
+  never waits on it. A dry run composes the posts and records nothing.
+- **One thread per US-Eastern day** (asked for on 2026-12-15, when the
+  account made 4–10 separate posts a day: "one post for all filings of that
+  day, the rest comments on it"). The first run after the day ends
+  (`due_days`) posts an **overview** (`compose_overview`: the members who
+  filed and their trade count, congressional convergences one a line,
+  insider convergences on one line, insider buys and sales counted by
+  company, the largest insider value in the thread, and a link to
+  `/alerts`), then **one reply per alert**, each to the thread's last post
+  so it reads in order. Decided: the morning after, not a thread that grows
+  through the day, because an X post cannot be edited through the API and
+  an overview posted at the first run would undercount the day; the replies
+  keep their links. Telegram and the public channel stay real-time. The
+  overview carries counts and names, never a congressional sum: the
+  replies say what a range is made of. It drops the largest insider value,
+  then the member names, then convergence lines to fit 280. The overview
+  is not an alert: `sync_state.x_thread` holds the day worked on, its
+  status (`start` / `empty` / `posted` / `failed`, retried next run /
+  `rejected`, never resent), the overview's id and the thread's last id.
+  Replies are `x_posts` rows (schema 18) as before: posted, failed (retried
+  next run at the end of the thread, while the day is within
+  `THREAD_MAX_AGE_DAYS` (1) of yesterday), rejected, or skipped (not for
+  the feed). The first run of the step records yesterday as done and posts
+  nothing, so threads start with its own day and nothing is replayed.
+  Self-replies are allowed under X's 2026-02 reply limit (it covers replies
+  to other accounts), unconfirmed by X in writing: a **refused first reply
+  stops the thread for the run**, so a ban on them costs one refused
+  request a run, not one per alert.
 - **What it carries** (decided 2026-12-08, when every alert would have been
   ~11 posts a day, 3/4 of them single Form 4s): a congressional filing only
   if it holds a row with a ticker whose type is in
   `alerts.cluster_asset_types` (a T-bill roll or private fund is
   housekeeping, as for clusters); one run's insider filings for one issuer
   and direction as one post (`BURST_GAP`, 10 min, carried by the first);
-  at most `x.max_insider_filings_per_day` (4) single-insider posts in any
-  24 hours. Each run posts in `_priority` order — congressional cluster,
+  at most `x.max_insider_filings_per_day` (4) single-insider replies and
+  `x.max_replies` (10) replies in all per day's thread; the overview counts
+  the whole day and says "Highlights in the thread" when some are left out.
+  The thread runs in `_priority` order — congressional cluster,
   congressional filing, insider cluster, insider buy, insider sale, largest
-  first — so a Form 4 night never crowds out a member. An insider filing
+  first — so a Form 4 day never pushes a member down the thread. An insider filing
   whose own rows disagree on the price by more than 20×
   (`stats.form4_prices_disagree`: LOOP's $203.00 beside $0.2030, a $3.2B
   phantom the stored `implausible` flag missed) is not posted.
@@ -772,9 +798,9 @@ parser stays faithful to the PDF and the UI flags the row rather than
   operator's chat when a run has suggestions. e2e shows a seeded run
   (`WHALE_TEST_FAKE_SCOUT=1` with the memory store, never on Vercel). It
   posts nothing, ever: that stays the operator's click.
-- Bounded: alerts older than `x.max_age_hours` (24) are never posted, which
-  also stops the first enabled run replaying history; at most
-  `x.max_per_run` (5) per run; a 401/402/429 stops the step for the run
+- Bounded: one thread a day, a day older than `THREAD_MAX_AGE_DAYS` is
+  left alone, and the first run replays nothing; a 401/402/429 stops the
+  step for the run
   (402 is "credits depleted": X bills API calls against prepaid credits, and
   a post with a link costs $0.20, 13× a plain one). A post X refuses on its
   content (400/403) is `rejected` and never sent again. **One cashtag per
