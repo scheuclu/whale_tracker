@@ -69,6 +69,8 @@ export type ScoutDeps = {
 
 export const DEFAULT_MAX_POSTS = 100;
 export const DEFAULT_MIN_LIKES = 25;
+/** A filing first seen this many days back still has people posting about it. */
+export const FRESH_FILING_DAYS = 3;
 
 function memberTerm(first: string | null, last: string | null): string | null {
   if (!last) return null;
@@ -81,9 +83,12 @@ function memberTerm(first: string | null, last: string | null): string | null {
 }
 
 /**
- * What to search for besides the listed accounts: the members with the most
- * trades in filings of the last three weeks and the last year, and the
- * tickers the most members traded in the last month's filings.
+ * What to search for besides the listed accounts: the members whose filings
+ * came in since a few days before the last run (what people are posting
+ * about now: Pelosi's one-row filing of 2026-12-11 was news and matched no
+ * other rule), then those with the most trades in filings of the last three
+ * weeks and the last year, and the tickers the most members traded in the
+ * last month's filings.
  */
 export async function scoutTopics(now: Date): Promise<ScoutTopics> {
   const db = await getDb();
@@ -97,8 +102,16 @@ export async function scoutTopics(now: Date): Promise<ScoutTopics> {
          GROUP BY p.id ORDER BY n DESC LIMIT ?`
       )
       .all(since(days), limit) as { first: string | null; last: string | null }[];
+  const fresh = db
+    .prepare(
+      `SELECT p.first AS first, p.last AS last, MAX(f.first_seen_at) AS seen
+       FROM filings f JOIN politicians p ON p.id = f.politician_id
+       WHERE f.status IN ${COUNTED} AND f.first_seen_at >= ?
+       GROUP BY p.id ORDER BY seen DESC LIMIT 10`
+    )
+    .all(new Date(now.getTime() - FRESH_FILING_DAYS * 86_400_000).toISOString()) as { first: string | null; last: string | null }[];
   const terms: string[] = [];
-  for (const m of [...members(21, 10), ...members(365, 10)]) {
+  for (const m of [...fresh, ...members(21, 10), ...members(365, 10)]) {
     const t = memberTerm(m.first, m.last);
     if (t && !terms.includes(t)) terms.push(t);
   }
@@ -326,11 +339,19 @@ export async function runScout(deps: ScoutDeps): Promise<ScoutResult> {
   const suggested = suggestions.map((s) => s.author.username);
   const apply = (s: typeof store) => applyVerdicts(touchAccounts(s, authorList, [...posts.values()], suggested, now), verdicts, authorList, now);
   if (backend && !deps.dryRun) {
-    await updateAccounts(backend, (s) => {
-      const r = apply(s);
-      added = r.added;
-      return r.store;
-    });
+    // The suggestions are the run's product: a list that cannot be updated
+    // is a note on the run, never the reason it is lost (2026-12-15).
+    try {
+      await updateAccounts(backend, (s) => {
+        const r = apply(s);
+        added = r.added;
+        return r.store;
+      });
+    } catch (e) {
+      added = [];
+      notes.push(`The account list was not updated (${message(e)}); the next run tries again.`);
+      log(`account list not updated: ${message(e)}`);
+    }
   } else {
     // A dry run says whom it would add, and stores nothing.
     added = apply(store).added;

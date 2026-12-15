@@ -1,4 +1,4 @@
-import { BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
+import { BlobNotFoundError, BlobPreconditionFailedError, del, get, head, list, put } from "@vercel/blob";
 import { alertsSecret } from "./subscription-token";
 import {
   createMemorySubscriptionBackend,
@@ -53,9 +53,25 @@ export const vercelSubscriptionBackend: SubscriptionBlobBackend = {
   },
 
   async readByPath(pathname) {
+    // Every read-modify-write starts here, so the ETag is the store's own,
+    // from head(): the one `put`'s ifMatch is compared with, and the one
+    // Vercel's docs pass to it. The download response carries its own ETag
+    // header, which is not guaranteed to be that value: on 2026-12-15 the
+    // reply scout's update of accounts.json (several KB) failed eight
+    // attempts in a row on a precondition nothing else was writing, and the
+    // run was lost. head() before get(): if the blob changes in between,
+    // the body is newer than the ETag and the write is refused and retried,
+    // never applied over a version it did not read.
+    let etag: string;
+    try {
+      etag = (await head(pathname)).etag;
+    } catch (err) {
+      if (err instanceof BlobNotFoundError) return null;
+      throw err;
+    }
     const res = await get(pathname, { access: ACCESS, useCache: false });
     if (!res || res.statusCode !== 200) return null;
-    return { body: await new Response(res.stream).text(), etag: res.blob.etag };
+    return { body: await new Response(res.stream).text(), etag };
   },
 
   async write(pathname, body, ifMatch) {

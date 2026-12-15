@@ -755,8 +755,10 @@ parser stays faithful to the PDF and the UI flags the row rather than
   **listed accounts first** (`from:` batches within X's 512 characters,
   filtered to the subject, since they post about everything and every
   returned post is billed), then topic searches built from the database
-  (members with the most trades in recent filings, the tickers most members
-  traded, `min_likes:`). Each candidate (unseen, open to replies, English,
+  (members whose filing came in within `FRESH_FILING_DAYS` (3) first —
+  Pelosi's one-row condo filing of 2026-12-11 was news and matched no
+  count-based rule — then the members with the most trades in recent
+  filings, the tickers most members traded, `min_likes:`). Each candidate (unseen, open to replies, English,
   two per author, most engaged first, a listed account's posts ×1.5) is
   grounded by `replyDrafts` on its text and link; **one Gemini call**
   (`reply-scout-model.ts`, REST like the chat, `gemini-3.8-flash` at high
@@ -781,7 +783,9 @@ parser stays faithful to the PDF and the UI flags the row rather than
   an author the model would follow with ≥ 2,000 followers up to 60 accounts,
   /admin adds and removes by hand, and a removed handle (`removed`) is never
   added back by the scout. (The scout adds an author the model would
-  follow.) Runs are `reply-scout/runs/<at>.json`, the last
+  follow.) A list update that fails is a note on the run, never the
+  reason the run is lost (2026-12-15: it collided eight times and took the
+  day's suggestions with it). Runs are `reply-scout/runs/<at>.json`, the last
   10 kept; /admin shows the newest (dismiss/restore). All in the private
   Blob store (`BLOB_READ_WRITE_TOKEN` in GitHub secrets, the one secret
   the scout added), never in the
@@ -1073,7 +1077,9 @@ parser stays faithful to the PDF and the UI flags the row rather than
 - Counters live in the **existing private Blob store** (`lib/chat-usage.ts`):
   `chat-usage/<subscriberKey>.json` per account (same HMAC as its record, no
   address), `chat-usage/_total.json` for everyone; read-modify-write under
-  the ETag, retried. Deleting the account deletes its counter. A message the
+  the ETag, retried. Every read-modify-write reads through
+  `readByPath`, which takes the ETag from `head()` (what `put`'s `ifMatch`
+  compares, as Vercel's docs do it), not from the download response. Deleting the account deletes its counter. A message the
   model never answered (outage, no tokens spent) is refunded.
 - **Nothing the reader writes is stored.** The browser keeps the
   conversation (React state + `sessionStorage` `fatcat_chat_v1`, cleared by

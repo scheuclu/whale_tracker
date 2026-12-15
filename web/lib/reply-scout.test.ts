@@ -367,6 +367,38 @@ test("a run reads within its budget, writes with the model, falls back to the da
   assert.ok(!again.run!.suggestions.some((s) => run.suggestions.some((x) => x.postId === s.postId)));
 });
 
+test("a run whose account list cannot be updated is still stored, with a note", async () => {
+  // 2026-12-15: the update of accounts.json collided eight times and the
+  // whole run, suggestions included, was lost.
+  process.env.NEXT_PUBLIC_SITE_URL ??= "https://www.fatcatwatch.com";
+  const memory = createMemorySubscriptionBackend();
+  await updateAccounts(memory, (s) => addAccount(s, "example_mid", NOW, "admin", "Added by hand."));
+  const backend = {
+    ...memory,
+    async write(pathname: string, body: string, ifMatch?: string) {
+      return pathname === ACCOUNTS_PATH ? ("conflict" as const) : memory.write(pathname, body, ifMatch);
+    },
+  };
+  const lines: string[] = [];
+  const r = await runScout({ backend, search: async () => fixture(), model: fakeModel, modelName: "m", now: NOW, log: (l) => lines.push(l) });
+  assert.ok(r.pathname, "the run is stored");
+  assert.equal(r.run!.suggestions.length, 2);
+  assert.deepEqual(r.run!.accountsAdded, [], "no one is claimed as added");
+  assert.ok(r.run!.notes.some((n) => /account list was not updated.*kept colliding/.test(n)));
+  assert.ok(lines.some((l) => /account list not updated/.test(l)));
+  assert.deepEqual((await readAccounts(memory)).accounts.map((a) => a.username), ["example_mid"]);
+});
+
+test("the topics put members whose filing just came in first", async () => {
+  // Against the committed database: Pelosi's filing 20037991 came in on
+  // 2026-12-15 with one row, too few trades for the count-based lists.
+  const { scoutTopics } = await import("./reply-scout-run.ts");
+  const fresh = await scoutTopics(new Date("2026-12-15T12:00:00Z"));
+  assert.ok(fresh.members.includes("Pelosi"));
+  const later = await scoutTopics(new Date("2026-12-25T12:00:00Z"));
+  assert.ok(!later.members.includes("Pelosi"), "three days on it is no longer fresh");
+});
+
 test("without a model the data drafts stand, a refused search stops the others, and a dry run stores nothing", async () => {
   process.env.NEXT_PUBLIC_SITE_URL ??= "https://www.fatcatwatch.com";
   const backend = createMemorySubscriptionBackend();

@@ -81,8 +81,11 @@ test("the schema-13 shape: ranges, participants, links and message text come thr
     assert.ok(legacy.length >= 64, `the 64 pre-13 rows survive the rebuild; got ${legacy.length}`);
     assert.ok(legacy.every((r) => r.volume_min_cents == null && r.participants == null));
 
+    // The committed database has watchlist alerts of its own (Pelosi's
+    // filings, 2026-11 and 2026-12): the filter keeps those and the seeded one.
     const byKind = await aq.getAlerts({ kind: "watchlist" });
-    assert.equal(byKind.length, 1);
+    assert.ok(byKind.length >= 1 && byKind.every((r) => r.kind === "watchlist"));
+    assert.ok(byKind.some((r) => r.transaction_id === watch.transaction_id));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
