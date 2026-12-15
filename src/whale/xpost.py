@@ -3,8 +3,11 @@
 Every message the pipeline delivers is a row in `alerts` (db.record_alert).
 This step turns one US-Eastern day of them into **one thread**: an overview
 post that says what the day held (members who filed, convergences, insider
-buying and selling, the largest), then one reply per alert the public account
-carries, each a short post linking to the dashboard. The thread goes out on
+buying and selling, the largest) with the thread's one link, to the alert
+log, then one reply per alert the public account carries, each a short post
+with no link: X bills a post with a link about 13× a plain one, and with a
+link on every reply the prepaid credits ran out within a week (2026-12-15).
+The thread goes out on
 the first run after the day ends, so the overview counts the whole day: an X
 post cannot be edited through the API, and runs come only three or four times
 a day. Asked for on 2026-12-15, when the account posted 4-10 separate posts a
@@ -124,12 +127,13 @@ def weighted_length(text: str) -> int:
     return weight + URL_WEIGHT * len(urls)
 
 
-def _fit(head: list[str], items: list[str], tail: list[str], url: str) -> str:
-    """`head`, as many `items` as fit, a count of the rest, `tail`, then the link."""
+def _fit(head: list[str], items: list[str], tail: list[str], url: str | None) -> str:
+    """`head`, as many `items` as fit, a count of the rest, `tail`, then the
+    link; no link line when `url` is None (a reply in the day's thread)."""
 
     def build(shown: list[str], dropped: int) -> str:
-        more = [f"+ {dropped} more on the page"] if dropped else []
-        return "\n".join(head + shown + more + tail + [url])
+        more = [f"+ {dropped} more on the page" if url else f"+ {dropped} more"] if dropped else []
+        return "\n".join(head + shown + more + tail + ([url] if url else []))
 
     for keep in range(len(items), -1, -1):
         text = build(items[:keep], len(items) - keep)
@@ -356,10 +360,12 @@ def _owner_labels(owner_lists: list) -> list[str]:
 # --- composing ----------------------------------------------------------------
 
 
-def compose(conn: sqlite3.Connection, alert, config: Config) -> str | None:
+def compose(conn: sqlite3.Connection, alert, config: Config, link: bool = True) -> str | None:
     """The post for one alert row, or None when the alert is not one the public
-    account carries (see the module docstring)."""
-    text = _compose(conn, alert, config)
+    account carries (see the module docstring). `link=False` leaves the link
+    out, as a reply in the day's thread does: X bills a post with a link
+    about 13× a plain one, and the thread's overview carries the link."""
+    text = _compose(conn, alert, config, link)
     return one_cashtag(text) if text is not None else None
 
 
@@ -380,21 +386,21 @@ def one_cashtag(text: str) -> str:
     return _CASHTAG_IN_TEXT.sub(keep_first, text)
 
 
-def _compose(conn: sqlite3.Connection, alert, config: Config) -> str | None:
+def _compose(conn: sqlite3.Connection, alert, config: Config, link: bool = True) -> str | None:
     base = config.dashboard_url
     if not base:
         return None
     kind = alert["kind"]
     if kind == stats.FILING_KIND:
-        return _filing_post(conn, alert, config)
+        return _filing_post(conn, alert, config, link)
     if kind in _PER_TRADE_KINDS:
-        return _filing_post(conn, alert, config) if _carries_filing(conn, alert) else None
+        return _filing_post(conn, alert, config, link) if _carries_filing(conn, alert) else None
     if kind == stats.CLUSTER_KIND:
-        return _cluster_post(alert, base)
+        return _cluster_post(alert, base, link)
     if kind == stats.INSIDER_FILING_KIND:
-        return _insider_filing_post(conn, alert, base)
+        return _insider_filing_post(conn, alert, base, link)
     if kind == stats.INSIDER_CLUSTER_KIND:
-        return _insider_cluster_post(conn, alert, base)
+        return _insider_cluster_post(conn, alert, base, link)
     return None
 
 
@@ -404,7 +410,7 @@ def _is_equity(row: dict, equity_types: set[str]) -> bool:
     return bool(row.get("ticker")) and (row.get("asset_type") or "").upper() in equity_types
 
 
-def _filing_post(conn, alert, config: Config) -> str | None:
+def _filing_post(conn, alert, config: Config, link: bool = True) -> str | None:
     if alert["filing_id"] is None:
         return None
     filing = conn.execute(
@@ -441,10 +447,11 @@ def _filing_post(conn, alert, config: Config) -> str | None:
     when = _when([r["tx_date"] for r in rows], filing["filing_date"], transcribed)
     tail = [when] if when else []
     if transcribed:
-        tail.append("Read from a paper scan; amounts are on the page.")
+        tail.append("Read from a paper scan; amounts are on the "
+                    + ("page." if link else "dashboard."))
     url = _link(config.dashboard_url, telegram.member_page_url(name, None, filing["bioguide_id"]),
                 _filing_fragment(filing["doc_id"]))
-    return _fit(head, items, tail, url)
+    return _fit(head, items, tail, url if link else None)
 
 
 def _carries_filing(conn, alert) -> bool:
@@ -512,7 +519,7 @@ def _asset(name: str | None) -> str:
     return name if len(name) <= 32 else name[:31].rstrip() + "…"
 
 
-def _cluster_post(alert, base: str) -> str | None:
+def _cluster_post(alert, base: str, link: bool = True) -> str | None:
     symbol, side = alert["ticker"], SIDE.get(alert["direction"] or "")
     if not symbol or not side:
         return None
@@ -526,7 +533,7 @@ def _cluster_post(alert, base: str) -> str | None:
         items.append(", ".join(names))
     amount = volume_text(alert["volume_min_cents"], alert["volume_max_cents"])
     tail = [f"Disclosed: {amount} combined."] if amount else []
-    return _fit(head, items, tail, _link(base, _ticker_path(symbol)))
+    return _fit(head, items, tail, _link(base, _ticker_path(symbol)) if link else None)
 
 
 def _parse_utc(iso: str) -> datetime:
@@ -606,7 +613,7 @@ def _insider_when(parts: list[dict]) -> str | None:
     return out + "."
 
 
-def _insider_filing_post(conn, alert, base: str) -> str | None:
+def _insider_filing_post(conn, alert, base: str, link: bool = True) -> str | None:
     side = SIDE.get(alert["direction"] or "")
     if alert["insider_filing_id"] is None or not side:
         return None
@@ -657,7 +664,7 @@ def _insider_filing_post(conn, alert, base: str) -> str | None:
                     one)
     else:
         url = _link(base, "/insiders")
-    return _fit(head, items, tail, url)
+    return _fit(head, items, tail, url if link else None)
 
 
 def _insider_value(alert) -> str | None:
@@ -683,7 +690,7 @@ def _known_people(conn, names: list[str]) -> list[bool]:
     return [found.get(n, False) for n in names]
 
 
-def _insider_cluster_post(conn, alert, base: str) -> str | None:
+def _insider_cluster_post(conn, alert, base: str, link: bool = True) -> str | None:
     symbol, side = alert["ticker"], SIDE.get(alert["direction"] or "")
     if not symbol or not side:
         return None
@@ -703,7 +710,7 @@ def _insider_cluster_post(conn, alert, base: str) -> str | None:
     value = _insider_value(alert)
     tail = [f"{value} in all (shares × reported price)."] if value else []
     url = _link(base, "/insiders") if plain else _link(base, _ticker_path(symbol), "#insiders")
-    return _fit(head, items, tail, url)
+    return _fit(head, items, tail, url if link else None)
 
 
 # --- posting ------------------------------------------------------------------
@@ -878,7 +885,7 @@ def build_thread(conn: sqlite3.Connection, config: Config, day: date) -> Thread:
     retries a failed reply picks the same thread."""
     items, unposted = [], []
     for alert in sorted(_day_alerts(conn, day), key=_priority):
-        text = compose(conn, alert, config)
+        text = compose(conn, alert, config, link=False)
         if text is None:
             unposted.append(alert)
         else:

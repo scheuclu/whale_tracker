@@ -649,8 +649,15 @@ parser stays faithful to the PDF and the UI flags the row rather than
   `/alerts`), then **one reply per alert**, each to the thread's last post
   so it reads in order. Decided: the morning after, not a thread that grows
   through the day, because an X post cannot be edited through the API and
-  an overview posted at the first run would undercount the day; the replies
-  keep their links. Telegram and the public channel stay real-time. The
+  an overview posted at the first run would undercount the day.
+  **Only the overview carries a link** (decided 2026-12-15): X bills a post
+  with a link $0.20, about 13× a plain one, and with a link on every post
+  the prepaid credits (~$10) were gone in a week (37 posts, two scout runs:
+  HTTP 402 "credits depleted"). Replies are composed with
+  `compose(..., link=False)`: no link line, "+ N more" without "on the
+  page". The single-post form (`compose` default, `--preview` of an alert,
+  the weekly index) keeps its link. Telegram and the public channel stay
+  real-time. The
   overview carries counts and names, never a congressional sum: the
   replies say what a range is made of. It drops the largest insider value,
   then the member names, then convergence lines to fit 280. The overview
@@ -690,7 +697,9 @@ parser stays faithful to the PDF and the UI flags the row rather than
   that contradicts the filing date drops the line to "Filed Dec 2", never a
   negative delay. A post must fit X's weighted 280 (links 23, wide characters
   2): the largest lines are kept and the rest counted.
-- **A post about one filing links that filing**, not the top of the page:
+- **A linked post about one filing links that filing** (the thread's
+  replies have no link; the fragment rule is for every post that does), not
+  the top of the page:
   `#filing-<id>` (House/Senate document id, Form 4 accession number) on the
   member's, the stock's or the insider's page (`xpost._filing_fragment`,
   mirrored by `filingAnchor` in `web/lib/format.ts`). Every trade row
