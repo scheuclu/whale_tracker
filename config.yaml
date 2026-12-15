@@ -251,7 +251,8 @@ vision:
   # never feed a cluster alert either way. The first run with this on and a
   # key re-queues the scans that failed for want of it; the ones already
   # reported to Telegram as unreadable are stored as history, not announced
-  # again. Expect one model call per scanned filing, ~11% of PTRs. Every
+  # again. Expect one model call per scanned filing, ~11% of PTRs (a scan
+  # of more than 8 pages is sent in parts, one call per part). Every
   # transcription stays inspectable on the dashboard's Scans page next to
   # the page image it came from.
   enabled: true
