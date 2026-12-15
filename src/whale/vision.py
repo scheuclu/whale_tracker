@@ -26,6 +26,14 @@ only when the disputed share of a filing passes `MAX_DISPUTED_SHARE` is
 the whole filing refused, since at that rate the rows are not aligned and a
 half-matched filing would put one row's amount on another's asset.
 
+A long scan goes to the model in parts of at most `CHUNK_PAGES` pages, a few
+at a time, and the replies are put back together with the filing's own page
+numbers before the join. One reply for a 41- or 56-page filing ran into the
+model's output limit and broke off mid-row (8221322, 8221358), and the
+longer the file, the more rows the model placed on the wrong page. A part
+whose reply cannot be used costs its own pages, like a refused page; the
+headings are checked per part, against the layouts of that part's pages.
+
 Transcribed rows are stored with the filing marked `parse_method =
 'vision'`, which `stats.py` and the dashboard quarantine from every volume
 figure (they count as trades, never as money). The path is still off by
@@ -34,11 +42,15 @@ default (`vision.enabled`); see config.yaml for what turning it on does.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
+import math
 import re
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 from .ptr import ParsedFiling, Transaction
@@ -94,6 +106,9 @@ Rules:
 - The printed "Example: Mega Corp Common Stock" row on page 1 is not a
   transaction.
 - Two-digit years are 20xx: 07/22/26 is 2026-07-22.
+- This file may be an excerpt of a longer filing. A filer name or district
+  not printed on these pages is null, and "type_columns" and
+  "amount_letters" are the headings printed on these pages.
 - If a tick is unclear, return null for it. A missing reading is fine; a
   guessed one is not.
 - Return no prose, only the JSON object.
@@ -235,7 +250,25 @@ MIN_DISPUTED_ROWS = 3
 # pipeline (`retry_scanned`) re-queues every `vision_failed` filing once per
 # version, so a refusal is retried exactly when the rule that refused it
 # changed, never every run.
-JOIN_VERSION = 2
+JOIN_VERSION = 3
+
+# A scan longer than this goes to the model in parts of at most this many
+# pages. A spreadsheet page holds up to 19 rows and a row is ~250 characters
+# of reply, so a part is ~40,000 characters at most; the replies that broke
+# off at the output limit did so past 93,000 and 157,000 (41 and 56 pages).
+# Shorter parts also keep the model's page numbers honest: three 23- to
+# 43-page filings sent whole lost 20 to 26 pages each to rows placed on the
+# wrong page. Nearly every scan is shorter than this and is one call, as
+# before.
+CHUNK_PAGES = 8
+# Parts in flight at once. The run's model budget is wall time, and a
+# 56-page filing is seven parts: one after another they would not fit it.
+CHUNK_WORKERS = 3
+# No call starts with less of its time left than this (or all of it, when it
+# was given less): a call given a few seconds can only be cut off, and would
+# spend a request learning that. The pipeline applies the same floor before
+# a filing's first call.
+MIN_CALL_SECONDS = 60
 
 Transcriber = Callable[[bytes, str], dict]
 
@@ -312,16 +345,181 @@ def parse_scanned(pdf_bytes: bytes, api_key: str | None,
 
     `transcribe` replaces the model call (tests pass a stub); the grid is
     always read, and first, so an unreadable grid costs no API call.
-    `timeout` is the most seconds the model call may take (None: no limit).
+    `timeout` is the most seconds the model calls may take together (None:
+    no limit). A scan of more than CHUNK_PAGES pages is transcribed in parts.
     """
     if not api_key:
         raise VisionUnavailable("GEMINI_API_KEY not set")
     grid = read_grid(pdf_bytes)
     if transcribe is not None:
-        data = transcribe(pdf_bytes, api_key)
+        def call(part: bytes, left: float | None) -> dict:
+            return transcribe(part, api_key)
     else:
-        data = _transcribe(pdf_bytes, api_key, timeout)
+        def call(part: bytes, left: float | None) -> dict:
+            return _transcribe(part, api_key, left)
+    data = transcribe_in_parts(pdf_bytes, len(grid.pages), call, timeout)
     return join(data, grid)
+
+
+def chunk_ranges(n_pages: int, size: int | None = None) -> list[tuple[int, int]]:
+    """The parts a scan of `n_pages` is sent in, as 0-based [start, stop)
+    page ranges: as few as hold `size` pages each, evenly filled, so 41
+    pages are six parts of seven or six and never five of eight and a
+    stray page."""
+    size = size or CHUNK_PAGES
+    if n_pages <= size:
+        return [(0, n_pages)]
+    parts = math.ceil(n_pages / size)
+    per = math.ceil(n_pages / parts)
+    return [(a, min(a + per, n_pages)) for a in range(0, n_pages, per)]
+
+
+def split_pdf(pdf_bytes: bytes, ranges: list[tuple[int, int]]) -> list[bytes] | None:
+    """One PDF per page range, pages copied as they are. None when the file
+    does not have the pages the grid reader counted, so the caller sends it
+    whole rather than number pages wrongly."""
+    import pypdfium2 as pdfium
+
+    source = pdfium.PdfDocument(pdf_bytes)
+    try:
+        if len(source) != ranges[-1][1]:
+            return None
+        parts = []
+        for start, stop in ranges:
+            part = pdfium.PdfDocument.new()
+            try:
+                part.import_pages(source, list(range(start, stop)))
+                buf = io.BytesIO()
+                part.save(buf)
+                parts.append(buf.getvalue())
+            finally:
+                part.close()
+        return parts
+    finally:
+        source.close()
+
+
+def transcribe_in_parts(pdf_bytes: bytes, n_pages: int,
+                        call: Callable[[bytes, float | None], dict],
+                        timeout: float | None = None) -> dict:
+    """The transcription of the whole scan: one call for a short one, one
+    per part for a long one, CHUNK_WORKERS at a time, merged by `merge_parts`.
+
+    `timeout` bounds all of it: each call is given what is left when it
+    starts. A call the service failed ends the filing's attempt as that
+    VisionServiceError (the parts not yet started are not sent; `elapsed`
+    is the whole attempt's): half a filing is not stored, and the pipeline
+    already knows when to try a failed call again. A part whose reply
+    cannot be used (ScanUnreadable) is carried as that part's reason, and
+    only its pages are lost; when no part could be used the scan is refused.
+    """
+    ranges = chunk_ranges(n_pages)
+    parts = split_pdf(pdf_bytes, ranges) if len(ranges) > 1 else None
+    if parts is None:
+        return call(pdf_bytes, timeout)
+
+    started = time.monotonic()
+    # Set by the worker whose call failed, so the parts still queued are not
+    # sent: with a spent key every one of them would be a refused request.
+    stop = threading.Event()
+
+    def one(index: int) -> dict | None:
+        if stop.is_set():
+            return None
+        left = None
+        if timeout:
+            spent = time.monotonic() - started
+            left = timeout - spent
+            if left < min(MIN_CALL_SECONDS, timeout):
+                first, last = ranges[index][0] + 1, ranges[index][1]
+                raise VisionServiceError(
+                    f"the model time for this scan ran out before pages "
+                    f"{first}-{last} were sent", None, spent, timed_out=True)
+        try:
+            return call(parts[index], left)
+        except ScanUnreadable:
+            raise
+        except BaseException:
+            stop.set()
+            raise
+
+    replies: list[dict | None] = [None] * len(parts)
+    unusable: dict[int, str] = {}
+    failed: list[VisionServiceError] = []
+    with ThreadPoolExecutor(max_workers=CHUNK_WORKERS) as pool:
+        futures = {pool.submit(one, i): i for i in range(len(parts))}
+        try:
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    replies[index] = future.result()
+                except ScanUnreadable as exc:
+                    unusable[index] = str(exc)
+                except VisionServiceError as exc:
+                    stop.set()
+                    failed.append(exc)
+        except BaseException:
+            stop.set()
+            raise
+    if failed:
+        # A key or billing error stops the run's other calls, so it is the
+        # one to report when parts failed differently.
+        exc = next((e for e in failed if e.halts_run), failed[0])
+        exc.elapsed = time.monotonic() - started
+        exc.timed_out = exc.timed_out or (
+            bool(timeout) and not exc.halts_run and exc.elapsed >= timeout * TIMED_OUT_SHARE)
+        raise exc
+    if len(unusable) == len(parts):
+        first = min(unusable)
+        raise ScanUnreadable(
+            f"no part of the scan could be transcribed; pages "
+            f"{ranges[first][0] + 1}-{ranges[first][1]}: {unusable[first]}")
+    return merge_parts(ranges, replies, unusable)
+
+
+def merge_parts(ranges: list[tuple[int, int]], replies: list[dict | None],
+                unusable: dict[int, str] | None = None) -> dict:
+    """One transcription from the parts' replies: rows in page order with
+    the filing's page numbers, and under "parts" each part's page range, the
+    headings it read and why it cannot be used, if it cannot.
+
+    A part's rows are placed by the page the model gave within that part. A
+    row with no page, or one outside the part, cannot be placed (shifting it
+    into a neighbouring part would spoil that page's count too), so the part
+    is set aside with its pages and nothing of it is joined.
+    """
+    unusable = unusable or {}
+    data: dict = {"filer_name": None, "state_district": None, "transactions": [], "parts": []}
+    for index, (start, stop) in enumerate(ranges):
+        reply = replies[index] if isinstance(replies[index], dict) else {}
+        part = {"first_page": start + 1, "last_page": stop,
+                "type_columns": reply.get("type_columns"),
+                "amount_letters": reply.get("amount_letters"),
+                "error": unusable.get(index)}
+        data["parts"].append(part)
+        if part["error"]:
+            continue
+        for key in ("filer_name", "state_district"):
+            if not data[key] and isinstance(reply.get(key), str) and reply[key].strip():
+                data[key] = reply[key]
+        rows = []
+        for m in reply.get("transactions") or []:
+            if not isinstance(m, dict) or not m.get("asset_name"):
+                continue
+            try:
+                page_no = int(m.get("page"))
+            except (TypeError, ValueError):
+                page_no = 1 if stop - start == 1 else None
+            if page_no is None or not 1 <= page_no <= stop - start:
+                part["error"] = (
+                    f"the model placed a row on page {m.get('page')!r} of a "
+                    f"{stop - start}-page part")
+                break
+            rows.append({**m, "page": start + page_no})
+        if part["error"]:
+            continue
+        data["transactions"].extend(rows)
+    return data
 
 
 def read_grid(pdf_bytes: bytes):
@@ -384,9 +582,10 @@ def reply_object(response) -> dict:
     """The JSON object in a model response, or ScanUnreadable when the reply
     cannot be used. An unusable reply is a verdict on this attempt, not an
     outage: retrying it every run would spend minutes of model time per
-    run on a filing that breaks the same way (9116142's reply ran past
-    93,000 characters and broke off mid-row), so it waits for the next
-    JOIN_VERSION like any refusal."""
+    run on a filing that breaks the same way (8221358's reply ran past
+    93,000 characters and broke off mid-row, which is why long scans are
+    now sent in parts), so it waits for the next JOIN_VERSION like any
+    refusal."""
     finish = _finish_reason(response)
     suffix = f" (finish reason {finish})" if finish and finish != "STOP" else ""
     text = (getattr(response, "text", None) or "").strip()
@@ -436,13 +635,16 @@ def join(data: dict, grid) -> ScannedFiling:
     unjoined. If the model gave no page numbers at all the rows are matched
     in order across the filing, as before, and a count mismatch cannot be
     localised, so it refuses the filing.
+
+    The headings the model read are checked against the grid per part of
+    the transcription (`data["parts"]`; a scan sent whole is one part). A
+    part that fails, or whose reply could not be used, yields nothing on
+    its pages; when the scan was one part, that refuses the filing.
     """
     model_rows = [r for r in (data.get("transactions") or []) if r.get("asset_name")]
     paged = _by_page(model_rows)
     grid_pages = list(grid.pages)
-    layouts = [p.layout for p in grid_pages if p.layout is not None]
-    if layouts:
-        _check_headers(data, layouts[0])
+    part_errors = _part_errors(data, grid_pages)
 
     result = ScannedFiling(
         filer_name=(data.get("filer_name") or "").strip() or None,
@@ -484,6 +686,9 @@ def join(data: dict, grid) -> ScannedFiling:
         result.pages.append(pj)
         if page.error:
             pj.error = _page_error(page)
+            continue
+        if page_no in part_errors:
+            pj.error = part_errors[page_no]
             continue
         if len(rows) != len(m_rows):
             pj.error = (f"the grid found {len(rows)} transaction row(s) on this page "
@@ -593,22 +798,68 @@ def _direction(action: str) -> str:
     return "sale" if action in ("sale", "sale_partial") else action
 
 
-def _check_headers(data: dict, layout) -> None:
-    """The column counts the grid found must match the headings the model
-    read, or the count-based meaning of the columns is not safe to use."""
-    letters = str(data.get("amount_letters") or "").strip().upper()
+def _part_errors(data: dict, grid_pages: list) -> dict[int, str]:
+    """Why each page of a part that cannot be joined yields nothing, by
+    1-based page number: the part's reply was unusable, or its headings do
+    not match the grid on its pages. A scan transcribed in one call is one
+    part, and its heading mismatch refuses the filing as it always did."""
+    parts = data.get("parts") or [{
+        "first_page": 1, "last_page": len(grid_pages),
+        "type_columns": data.get("type_columns"),
+        "amount_letters": data.get("amount_letters"),
+    }]
+    errors: dict[int, str] = {}
+    for part in parts:
+        first, last = int(part["first_page"]), int(part["last_page"])
+        reason = part.get("error")
+        if not reason:
+            layouts = [p.layout for p in grid_pages[first - 1:last] if p.layout is not None]
+            reason = _header_mismatch(part, layouts)
+            if reason and len(parts) == 1:
+                raise ScanUnreadable(reason)
+        if reason:
+            for page_no in range(first, last + 1):
+                errors[page_no] = f"pages {first}-{last}: {reason}"
+    return errors
+
+
+def _header_mismatch(headings: dict, layouts: list) -> str | None:
+    """Why the headings the model read do not fit the grid, or None. The
+    column counts the grid found must match them, or the count-based meaning
+    of the columns is not safe to use.
+
+    One heading list is compared with every layout on the pages it was read
+    from, and fits when it matches any of them. A filing is often the
+    printed form as a cover page (Purchase, Sale, Exchange) in front of the
+    member's own spreadsheet (the same three plus "Capital Gains" and
+    "Partial Transaction"): the model gives the spreadsheet's five headings,
+    and comparing them with the first page alone refused five filings of 18
+    to 41 pages whose every spreadsheet page the grid had read as three plus
+    two. Each row is still read by the layout of its own page.
+
+    The flag columns may be counted or not. They are printed beside the
+    "Type of Transaction" block, not under it, and the model is asked for
+    the headings of the type block: on spreadsheet pages alone it answered
+    with all five on some parts of 9116142 and with "Purchase, Sale,
+    Exchange" on others. What the count guards is the type block (three
+    columns and four mean different things); the flag columns are found by
+    their own full-height rules and are only ever none or two.
+    """
+    if not layouts:
+        return None
+    letters = str(headings.get("amount_letters") or "").strip().upper()
     found = re.findall(r"[A-K]", letters)
     if found:
-        last = found[-1]
-        expected = layout.letters[-1]
-        if last != expected:
-            raise ScanUnreadable(
-                f"the grid has amount columns A-{expected} but the model read "
-                f"the headings as {letters!r}")
-    headings = data.get("type_columns")
-    if isinstance(headings, list) and headings:
-        n = layout.type_columns + layout.flag_columns
-        if len(headings) != n:
-            raise ScanUnreadable(
-                f"the grid has {n} tick columns before the dates but the model "
-                f"read {len(headings)} headings ({', '.join(map(str, headings))})")
+        expected = sorted({layout.letters[-1] for layout in layouts})
+        if found[-1] not in expected:
+            return (f"the grid has amount columns A-{' or A-'.join(expected)} but the "
+                    f"model read the headings as {letters!r}")
+    columns = headings.get("type_columns")
+    if isinstance(columns, list) and columns:
+        counts = sorted({n for layout in layouts
+                         for n in (layout.type_columns, layout.type_columns + layout.flag_columns)})
+        if len(columns) not in counts:
+            return (f"the grid has {' or '.join(map(str, counts))} tick columns before "
+                    f"the dates but the model read {len(columns)} headings "
+                    f"({', '.join(map(str, columns))})")
+    return None

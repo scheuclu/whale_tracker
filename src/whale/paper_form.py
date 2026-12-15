@@ -203,10 +203,30 @@ class GridRow:
         return self.date_ink > POPULATED_DATE_INK[1]
 
     @property
+    def labels(self) -> bool:
+        """Print in most of the amount cells — the column labels ("$1,001-
+        $15,000" … over every column), not a transaction, which ticks one.
+
+        One member's spreadsheet prints its label row 65–68 px tall at 200
+        dpi over data rows of 54–67, inside ROW_HEIGHT_BAND, so on about
+        half its pages the labels were a row: no date, an asset "name"
+        ("Provide full name, not ticker symbol") and "marks" where the
+        longest labels are. The model does not list it, so each such page's
+        count was one over and the page was refused (21 of 9116142's 41).
+        Its amount cells measure 0.07–0.24 each, all eleven; a transaction
+        row's one ticked cell 0.02–0.03 and the others 0.000.
+        """
+        if not self.amount_density:
+            return False
+        floor = BOXED_MARK_MARGIN if self.boxed else BARE_MARK_FLOOR
+        inked = sum(d >= floor for d in self.amount_density)
+        return inked * 2 > len(self.amount_density)
+
+    @property
     def populated(self) -> bool:
         """A transaction row: it carries a date, or an asset name with a mark
         in either grid. A mark with no text at all is a stray, not a row."""
-        if self.filled:
+        if self.filled or self.labels:
             return False
         if self.date_ink >= POPULATED_DATE_INK[0]:
             return True

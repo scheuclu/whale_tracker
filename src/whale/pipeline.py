@@ -21,7 +21,7 @@ from .amounts import parse_amount
 from .config import Config
 from .ptr import (PAREN_SYMBOL_RE, SLOT_SYMBOL_RE, ParsedFiling, ScannedFilingError, parse_pdf,
                   ticker_from_asset_name, with_ticker_note)
-from .vision import (JOIN_VERSION, ScannedFiling, ScanUnreadable, VisionServiceError,
+from .vision import (JOIN_VERSION, MIN_CALL_SECONDS, ScannedFiling, ScanUnreadable, VisionServiceError,
                      VisionUnavailable, parse_scanned)
 
 log = logging.getLogger(__name__)
@@ -730,7 +730,7 @@ class VisionDeferred(Exception):
 
 # No model call starts with less of the budget left than this: a call given a
 # few seconds can only be cut off, and would spend a request learning that.
-VISION_MIN_CALL_SECONDS = 60
+VISION_MIN_CALL_SECONDS = MIN_CALL_SECONDS
 
 
 def parse_pending(conn: sqlite3.Connection, config: Config,

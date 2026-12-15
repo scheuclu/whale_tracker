@@ -187,3 +187,26 @@ def test_pages_without_a_table_are_skipped_and_tables_without_the_form_refused()
         draw.line([(x, 200), (x, 1440)], fill=0, width=3)
     with pytest.raises(GridNotFound):
         read_page(table)
+
+
+def test_the_printed_column_labels_are_not_a_transaction_row():
+    """One member's spreadsheet prints its label row at nearly a data row's
+    height, so the row bands include it: text in every amount cell, no
+    date, and "marks" where the longest labels are. It is not a row; a
+    transaction ticks one amount cell."""
+    from whale.paper_form import GridRow, Layout
+
+    sheet = Layout(3, 2, 11)
+    # Measured on 9116142, page 27 (labels) and page 2 (a transaction).
+    labels = GridRow(page=26, top=347, bottom=415, layout=sheet, date_ink=0.001, asset_ink=0.026,
+                     amount_marks=[2, 4, 5, 6, 10], type_marks=[],
+                     amount_density=[0.13, 0.147, 0.175, 0.162, 0.191, 0.184, 0.184, 0.158, 0.072, 0.106, 0.232])
+    row = GridRow(page=1, top=493, bottom=546, layout=sheet, date_ink=0.109, asset_ink=0.123,
+                  amount_marks=[0], type_marks=[0],
+                  amount_density=[0.026] + [0.0] * 10)
+    assert labels.labels and not labels.populated
+    assert not row.labels and row.populated
+    # A boxed form's untouched boxes measure up to 0.03 inside: not labels.
+    boxed = GridRow(page=0, top=0, bottom=60, layout=Layout(4, 0, 11), boxed=True, date_ink=0.1,
+                    amount_marks=[3], amount_density=[0.03] * 3 + [0.3] + [0.03] * 7)
+    assert not boxed.labels and boxed.populated

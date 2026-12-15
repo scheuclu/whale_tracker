@@ -15,8 +15,9 @@ dependencies = [
 
 [project.optional-dependencies]
 # numpy is the grid reader's (paper_form.py) only extra dependency and is
-# imported lazily, so the package imports without it.
-vision = ["google-genai>=1.0.0", "numpy>=1.26"]
+# imported lazily, so the package imports without it. pypdfium2 (already
+# pdfplumber's own dependency) splits a long scan into parts for the model.
+vision = ["google-genai>=1.0.0", "numpy>=1.26", "pypdfium2>=4.18"]
 dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]

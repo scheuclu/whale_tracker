@@ -213,6 +213,28 @@ parser stays faithful to the PDF and the UI flags the row rather than
   learns something and never retry them every run. An unusable model reply
   (empty, broken JSON, a 4xx the service gives this request) is a refusal
   too.
+- **A scan of more than `vision.CHUNK_PAGES` (8) pages goes to the model in
+  parts**, `CHUNK_WORKERS` (3) at a time, each a PDF of its own pages
+  (`vision.split_pdf`, pypdfium2), and `merge_parts` puts the replies back
+  under the filing's page numbers before the join. One reply for 41 or 56
+  pages broke off at the output limit (8221322, 8221358: `MAX_TOKENS`), and
+  whole long files had rows placed on the wrong page (three filings lost
+  20–26 pages each). The parts share the call's timeout (what is left of
+  the run's budget when each starts; none starts under
+  `vision.MIN_CALL_SECONDS`). A part the service fails ends the filing's
+  attempt as that `VisionServiceError` and the parts not yet sent stay
+  unsent; a part whose reply is unusable, or that places a row outside its
+  own pages, costs its pages only (`scan_pages.error`, "pages a-b: …").
+  **Headings are checked per part against the layouts on its own pages and
+  fit when they match any of them, with or without the two flag columns**:
+  a filing is often the printed form as cover page (three type columns) in
+  front of a spreadsheet (three plus "Capital Gains" and "Partial"), and
+  comparing the model's list with page 1 alone refused five whole filings.
+  The grid reader's `GridRow.labels` keeps the spreadsheet's printed
+  column-label row (text in most amount cells) from counting as a
+  transaction; it was a row on 89 pages of nine filings, each then one
+  over the model's count and refused. Measured on 9116142 (41 pages,
+  2026-12-15): refused whole before; 565 rows from 38 pages in 188 s after.
 - **A failed model call is `vision_error`, not a verdict** (`vision.
   VisionServiceError`): HTTP 401/402/403/404/408/409/429/5xx and dropped
   connections. Reported once as unread like any failure, re-queued by
