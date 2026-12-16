@@ -21,6 +21,10 @@ test("a pasted post is read for cashtags, tickers in capitals, surnames and its 
   assert.equal(t.postId, "1867000000000000001");
   assert.deepEqual(extractTargets("msft").tickers, ["MSFT"]);
   assert.deepEqual(extractTargets("pelosi").lastNames, ["Pelosi"]);
+  // Inner capitals and two-word surnames: none of these was read before.
+  const names = extractTargets("Sen. McConnell, Rep. DelBene, O'Rourke and Rep. Van Epps; CEO says AI").lastNames;
+  for (const n of ["McConnell", "DelBene", "O'Rourke", "Van Epps"]) assert.ok(names.includes(n), n);
+  assert.ok(!names.includes("CEO") && !names.includes("AI"));
   assert.deepEqual(extractTargets("P000197").bioguides, ["P000197"]);
   assert.equal(extractTargets("no link here").postId, null);
 });
@@ -85,6 +89,18 @@ test("a surname that is also a first name or a word needs the full name or a tit
   assert.ok(typed.found.includes("Rick Scott"), "a surname typed alone into the box still finds members");
   const distinct = await replyDrafts("What is Pelosi buying now");
   assert.ok(distinct.found.some((f) => /Pelosi/.test(f)), "a distinctive surname alone is enough");
+});
+
+test("surnames with inner capitals or two words find their member", async () => {
+  // Against the committed database: until 2026-12-16 none of these matched.
+  const mitch = await replyDrafts("Mitch McConnell disclosed a new stock trade");
+  assert.ok(mitch.found.includes("Mitch McConnell"), mitch.found.join(", "));
+  assert.ok(mitch.drafts.some((d) => d.text.includes("McConnell")));
+  const titled = await replyDrafts("Sen. McConnell sold Wells Fargo");
+  assert.ok(titled.found.includes("Mitch McConnell"), titled.found.join(", "));
+  const two = await replyDrafts("Debbie Wasserman Schultz and Rep. McCaul both filed again");
+  assert.ok(two.found.some((f) => /Wasserman Schultz/.test(f)), two.found.join(", "));
+  assert.ok(two.found.some((f) => /McCaul/.test(f)), two.found.join(", "));
 });
 
 test("a member whose rows are all scanned paper says so, never \"0 tickers\"", async () => {
