@@ -235,6 +235,17 @@ parser stays faithful to the PDF and the UI flags the row rather than
   transaction; it was a row on 89 pages of nine filings, each then one
   over the model's count and refused. Measured on 9116142 (41 pages,
   2026-12-15): refused whole before; 565 rows from 38 pages in 188 s after.
+- **Scans an older join left partly unread are read again** once per
+  `vision.JOIN_VERSION` (`pipeline.reread_partial_scans`, state
+  `sync_state.vision_partial_reread`): parsed House scans with a page that
+  yielded nothing (not "no table on this page"), last parsed before the
+  version's first run. Unlike a refused scan they are on the dashboard, so
+  they are never re-queued as `new` (that hides their rows until a run has
+  model time): the filing keeps its status and rows, and the new reading
+  replaces them only when it joins more rows. A refusal or a worse reading
+  is recorded as tried and left; a failed model call is tried next run.
+  It runs after `parse_pending` in what is left of the run's model budget
+  (`RunTally.vision_seconds`), so never-read scans come first.
 - **A failed model call is `vision_error`, not a verdict** (`vision.
   VisionServiceError`): HTTP 401/402/403/404/408/409/429/5xx and dropped
   connections. Reported once as unread like any failure, re-queued by
