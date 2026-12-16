@@ -34,6 +34,7 @@ def run(config: Config, dry_run: bool = False) -> None:
         sync(conn, config)
         retry_scanned(conn, config)
         tally.filings_parsed = parse_pending(conn, config, tally=tally)
+        _reread_partial_scans(conn, config, tally)
         tally.alerts_sent += notify_pending(conn, config, dry_run=dry_run)
         tally.alerts_sent += notify_clusters(conn, config, dry_run=dry_run)
         tally.insiders_stored = _sync_insiders(conn, config)
@@ -83,6 +84,8 @@ class RunTally:
     filings_parsed: int = 0
     alerts_sent: int = 0
     scans_transcribed: int = 0
+    # Model time parse_pending spent, so a later step shares the run's budget.
+    vision_seconds: float = 0.0
     insiders_stored: int = 0
     outcome: str = "failed"
     error: str | None = None
@@ -875,6 +878,8 @@ def parse_pending(conn: sqlite3.Connection, config: Config,
         if method == "vision":
             # After the transactions exist, so the captured rows link to them.
             _capture_scan(conn, filing, pdf_bytes, scanned)
+    if tally is not None:
+        tally.vision_seconds += vision_spent
     if deferred:
         log.warning("vision budget of %.0fs spent after %.0fs; %d scan(s) stay queued for the next run",
                     budget, vision_spent, deferred)
@@ -882,6 +887,128 @@ def parse_pending(conn: sqlite3.Connection, config: Config,
         log.warning("vision refused this run's key (%s); %d more scan(s) stay queued for the next run",
                     halted, held)
     return done
+
+
+# sync_state key, JSON {version, since, done}: the partially read scans
+# `reread_partial_scans` has tried under `vision.JOIN_VERSION` (doc ids), and
+# when that version began, so a scan read since is not read again.
+PARTIAL_REREAD_STATE = "vision_partial_reread"
+
+
+def partial_scans(conn: sqlite3.Connection) -> list:
+    """House scans that were read but have pages that yielded nothing for a
+    reason the join gave (a count mismatch, a grid it could not decompose,
+    a refused page), most such pages first. A page with no table at all (a
+    separator sheet) is not missing anything."""
+    marks = ", ".join("?" for _ in db.COUNTED_STATUSES)
+    return conn.execute(
+        f"""SELECT f.*, COUNT(*) AS lost_pages,
+                   (SELECT COUNT(*) FROM transactions t WHERE t.filing_id = f.id) AS tx
+            FROM filings f JOIN scan_pages p ON p.filing_id = f.id
+            WHERE f.chamber = 'house' AND f.parse_method = 'vision' AND f.status IN ({marks})
+              AND p.error IS NOT NULL AND p.error NOT LIKE 'no table%'
+            GROUP BY f.id ORDER BY lost_pages DESC, f.id""", db.COUNTED_STATUSES).fetchall()
+
+
+def _partial_state(conn: sqlite3.Connection) -> dict:
+    """This version's record of re-reads, started afresh when the version
+    changed. `since` is when the version's first run re-queued refused scans
+    (`retry_scanned`), or now: a scan last parsed before it was read by an
+    older join."""
+    try:
+        state = json.loads(db.get_state(conn, PARTIAL_REREAD_STATE) or "null")
+    except ValueError:
+        state = None
+    if isinstance(state, dict) and state.get("version") == JOIN_VERSION:
+        return state
+    row = conn.execute("SELECT value, updated_at FROM sync_state WHERE key = ?",
+                       (REFUSED_RETRY_STATE,)).fetchone()
+    since = row["updated_at"] if row and row["value"] == str(JOIN_VERSION) else db.now_iso()
+    return {"version": JOIN_VERSION, "since": since, "done": []}
+
+
+def reread_partial_scans(conn: sqlite3.Connection, config: Config, budget_seconds: float | None,
+                         clock=time.monotonic) -> int:
+    """Read again, once per `vision.JOIN_VERSION`, the scans an older join
+    left partly unread, and keep the new reading only when it joins more
+    rows. Returns how many filings gained rows.
+
+    Unlike a refused scan (`retry_scanned`), these filings are on the
+    dashboard: re-queueing them as `new` would take their rows off every
+    page until a run had model time for them, and a re-read that went worse
+    would replace them. So the filing keeps its status and rows throughout,
+    and an attempt that fails, refuses or reads fewer rows leaves them as
+    they were. Version 3 (#166) fixed what cost Khanna's spreadsheet
+    filings 20-26 pages each: the printed column labels counted as a row,
+    and long scans sent in one call.
+
+    Runs after `parse_pending`, in what is left of the run's model budget,
+    so a scan never read comes first. A failed model call says nothing about
+    the scan: it is tried again next run, and the step stops for this one.
+    """
+    if not (config.vision_enabled and config.gemini_api_key):
+        return 0
+    state = _partial_state(conn)
+    todo = [f for f in partial_scans(conn)
+            if f["updated_at"] < state["since"] and f["doc_id"] not in state["done"]]
+    if not todo:
+        return 0
+    improved = 0
+    spent = 0.0
+    for filing in todo:
+        remaining = budget_seconds - spent if budget_seconds else None
+        if remaining is not None and remaining < min(VISION_MIN_CALL_SECONDS, budget_seconds):
+            log.info("re-read of partly read scans: model budget spent; %d wait for the next run",
+                     len(todo) - todo.index(filing))
+            break
+        try:
+            pdf_bytes = house.fetch_pdf(filing["pdf_url"])
+        except Exception as exc:
+            log.warning("PDF download failed for %s: %s", filing["doc_id"], exc)
+            continue
+        started = clock()
+        try:
+            parsed, method = _parse_bytes(pdf_bytes, config, True, timeout=remaining)
+        except (VisionServiceError, VisionDeferred, VisionUnavailable) as exc:
+            spent += clock() - started
+            log.warning("re-read of %s did not run (%s); it is tried again next run",
+                        filing["doc_id"], exc)
+            break
+        except Exception as exc:
+            spent += clock() - started
+            log.warning("re-read of %s: %s; the earlier reading stays", filing["doc_id"], exc)
+        else:
+            spent += clock() - started
+            before, after = filing["tx"], len(parsed.transactions)
+            if method == "vision" and isinstance(parsed, ScannedFiling) and after > before:
+                db.replace_transactions(conn, filing["id"], filing["politician_id"],
+                                        [_transaction_row(t) for t in parsed.transactions])
+                db.set_status(conn, filing["id"], filing["status"], parsed.note(), "vision")
+                conn.commit()
+                _capture_scan(conn, filing, pdf_bytes, parsed)
+                improved += 1
+                log.info("re-read %s: %d row(s), was %d", filing["doc_id"], after, before)
+            else:
+                log.info("re-read %s: %d row(s), not more than the %d stored; the earlier reading stays",
+                         filing["doc_id"], after, before)
+        state["done"].append(filing["doc_id"])
+        db.set_state(conn, PARTIAL_REREAD_STATE, json.dumps(state))
+        conn.commit()
+    return improved
+
+
+def _reread_partial_scans(conn: sqlite3.Connection, config: Config, tally: RunTally) -> None:
+    """`reread_partial_scans` in what `parse_pending` left of the run's model
+    budget; never raises into the run."""
+    budget = config.vision_budget_seconds
+    left = max(0.0, budget - tally.vision_seconds) if budget else None
+    if left is not None and left < min(VISION_MIN_CALL_SECONDS, budget):
+        return
+    try:
+        tally.scans_transcribed += reread_partial_scans(conn, config, left)
+    except Exception:
+        log.exception("re-reading partly read scans failed")
+        conn.rollback()
 
 
 def _capture_scan(conn: sqlite3.Connection, filing, pdf_bytes: bytes, scanned=None) -> None:
