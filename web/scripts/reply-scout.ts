@@ -7,7 +7,7 @@
  *   --dry-run       read and write nothing to the store; print the run
  *   --force         run even if the last run was under 40 hours ago
  *   --verbose       print the suggestions in full (never in CI: its log is public)
- *   --max-posts N   posts read at most (default 100; X bills each)
+ *   --max-posts N   posts read at most (default 40; X bills each)
  *   --min-likes N   the topic searches' min_likes (default 25)
  *   --fixture F     answer every search with the X response in file F (no X call)
  *   --no-model      skip the model even with a key (the data drafts only)

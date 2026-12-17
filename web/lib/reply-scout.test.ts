@@ -194,9 +194,23 @@ test("candidates: unseen, not ours, open to replies, recent, English, two per au
     post("200010", "4", { likes: 400 }), // a listed account: half again, (400+28)×1.5 over 528
     post("200001", "1", { likes: 500 }), // the same post from a second query
   ];
-  const c = pickCandidates(posts, authors, { now: NOW, seen: new Set(["200009"]), tracked: [account("listed")] });
+  const c = pickCandidates(posts, authors, { now: NOW, seen: new Set(["200009"]), tracked: [account("listed", { addedBy: "admin" })] });
   assert.deepEqual(c.map((x) => x.post.id), ["200010", "200001", "200002"]);
   assert.ok(c[0].tracked);
+});
+
+test("candidates come from popular accounts, or from an account the operator listed by hand", () => {
+  const authors = [author("1", "popular", 10_000), author("2", "almost", 9_999), author("3", "mine", 300), author("4", "scouted", 3_000)];
+  const posts = [
+    post("300001", "1", { likes: 10 }),
+    post("300002", "2", { likes: 9_000 }), // engaging, but under the floor
+    post("300003", "3", { likes: 5 }), // small, but listed by hand: (5+28)×1.5 over 10+28
+    post("300004", "4", { likes: 9_000 }), // listed by the scout before the floor rose: no exception
+  ];
+  const tracked = [account("mine", { addedBy: "admin" }), account("scouted")];
+  const c = pickCandidates(posts, authors, { now: NOW, seen: new Set(), tracked });
+  assert.deepEqual(c.map((x) => x.post.id), ["300003", "300001"]);
+  assert.equal(pickCandidates(posts, authors, { now: NOW, seen: new Set(), tracked, minFollowers: 1 }).length, 4);
 });
 
 test("figures are read as digits, and names with digits are not figures", () => {

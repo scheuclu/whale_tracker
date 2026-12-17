@@ -129,7 +129,17 @@ x:
   # the prepaid credits ($~10) were spent in a week (Dec 8–15: 37 posts plus
   # two reply-scout runs), so only the overview carries one: about $0.35 a
   # day for an overview and ten replies.
-  enabled: true
+  #
+  # Off since 2026-12-17: the operator posts by hand (a post from the app
+  # costs nothing) and the credits go to the reply scout's reading instead.
+  # drafts_to_telegram below sends the same posts to the operator's chat.
+  enabled: false
+  # Each finished day's thread (and the weekly index post, when
+  # weekly_index is on) as text to post by hand, in the operator's Telegram
+  # chat on the first run after the day ends: the overview with a link that
+  # opens X's composer on it, then each reply in order. Independent of
+  # `enabled`; a day the account posted itself is not sent.
+  drafts_to_telegram: true
   # Replies under a day's overview, most telling first. 0 posts the overview
   # alone.
   max_replies: 10
@@ -142,7 +152,8 @@ x:
   # members bought and sold moved over the week's sessions against SPY, by
   # trade date, linking /rankings?view=index (#157). Posted once the line
   # reaches the week's Friday, once per week; a week more than about eight
-  # days old is never posted. ~$0.20 a week.
+  # days old is never posted. ~$0.20 a week posted by the account; with
+  # drafts_to_telegram, sent to the operator's chat to post by hand.
   weekly_index: true
 
 telegram:

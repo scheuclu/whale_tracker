@@ -921,3 +921,134 @@ def test_weekly_index_must_be_a_boolean():
     with pytest.raises(ConfigError, match="weekly_index"):
         _parse_x({"weekly_index": "yes"})
 
+
+
+# --- the same posts, by hand: drafts to the operator's chat --------------------
+
+
+def _drafts_day(conn):
+    """Three cluster alerts logged on DAY."""
+    _three_clusters(conn)
+    conn.execute("UPDATE alerts SET fired_at = ?", (DAY_AT,))
+    conn.commit()
+
+
+def test_drafts_send_yesterdays_thread_once_ready_to_post_by_hand(conn):
+    from datetime import date
+    from urllib.parse import parse_qs, urlparse
+
+    from whale import telegram
+
+    _drafts_day(conn)
+    sent = []
+    result = xpost.sync_drafts(conn, _config(), send=sent.append, now=MORNING)
+    assert result.days == ["Dec 10: overview and 3 replies"] and result.stopped is None
+    assert len(sent) == 1
+    msg = sent[0]
+    thread = xpost.build_thread(conn, _config(), date(2026, 12, 10))
+    assert f"<pre>{telegram.esc(thread.head)}</pre>" in msg
+    for _, text in thread.replies:
+        assert f"<pre>{telegram.esc(text)}</pre>" in msg
+    assert msg.index("Reply 1 of 3") < msg.index("Reply 2 of 3") < msg.index("Reply 3 of 3")
+    intent = re.search(r'href="([^"]+)"', msg).group(1)
+    assert intent.startswith("https://x.com/intent/post?")
+    assert parse_qs(urlparse(intent).query)["text"] == [thread.head]   # the composer opens on the overview
+    state = json.loads(db.get_state(conn, xpost.DRAFTS_STATE))
+    assert (state["day"], state["status"]) == (DAY, "sent")
+    assert conn.execute("SELECT COUNT(*) FROM x_posts").fetchone()[0] == 0   # the account posted nothing
+    assert xpost.sync_drafts(conn, _config(), send=lambda m: pytest.fail("twice"), now=MORNING).days == []
+    later = xpost.sync_drafts(conn, _config(), send=sent.append, now=MORNING + timedelta(days=1))
+    assert later.days == ["Dec 11: nothing for X"] and len(sent) == 1
+
+
+def test_a_failed_draft_is_sent_again_while_the_day_is_young_and_an_old_day_is_left(conn):
+    _drafts_day(conn)
+
+    def down(message):
+        raise RuntimeError("telegram sendMessage failed: 502")
+
+    result = xpost.sync_drafts(conn, _config(), send=down, now=MORNING)
+    assert result.stopped.startswith("telegram sendMessage failed")
+    assert json.loads(db.get_state(conn, xpost.DRAFTS_STATE))["status"] == "start"
+    sent = []
+    again = xpost.sync_drafts(conn, _config(), send=sent.append, now=MORNING + timedelta(days=1))
+    assert again.days == ["Dec 10: overview and 3 replies", "Dec 11: nothing for X"] and len(sent) == 1
+
+    db.set_state(conn, xpost.DRAFTS_STATE, json.dumps({"day": "2026-12-09", "status": "sent"}))
+    gone = xpost.sync_drafts(conn, _config(), send=lambda m: pytest.fail("old news"), now=MORNING + timedelta(days=3))
+    assert gone.days == ["Dec 12: nothing for X", "Dec 13: nothing for X"]
+
+
+def test_a_draft_dry_run_previews_and_records_nothing(conn):
+    _drafts_day(conn)
+    result = xpost.sync_drafts(conn, _config(), dry_run=True, send=lambda m: pytest.fail("sent"), now=MORNING)
+    assert result.days == ["Dec 10: overview and 3 replies (dry run)"] and len(result.previews) == 1
+    assert db.get_state(conn, xpost.DRAFTS_STATE) is None
+
+
+def test_a_day_the_account_posted_itself_is_not_sent_as_drafts(conn):
+    _drafts_day(conn)
+    _start(conn, DAY, "posted", post_id="id1", last_id="id4")
+    result = xpost.sync_drafts(conn, _config(), send=lambda m: pytest.fail("posted already"), now=MORNING)
+    assert result.days == ["Dec 10: posted by the account"]
+
+
+def test_without_telegram_no_draft_is_sent_or_recorded(conn):
+    _drafts_day(conn)
+    result = xpost.sync_drafts(conn, Config(x=XSettings(drafts_to_telegram=True)), now=MORNING)
+    assert "Telegram not configured" in result.stopped
+    assert db.get_state(conn, xpost.DRAFTS_STATE) is None
+
+
+def test_a_long_thread_is_split_between_posts_under_telegrams_limit():
+    from datetime import date
+
+    reply = "x" * 260 + " <&>"
+    thread = xpost.Thread(date(2026, 12, 10), [], [(None, f"{i} {reply}") for i in range(30)],
+                          head="🐱 Thu Dec 10 at a glance & <more>")
+    messages = xpost.draft_messages(thread)
+    assert len(messages) > 1 and all(len(m) <= 4096 for m in messages)
+    joined = "\n\n".join(messages)
+    assert [int(n) for n in re.findall(r"Reply (\d+) of 30", joined)] == list(range(1, 31))
+    assert all(m.count("<pre>") == m.count("</pre>") for m in messages)   # no post cut in two
+    assert "<pre>🐱 Thu Dec 10 at a glance &amp; &lt;more&gt;</pre>" in messages[0]
+
+
+def test_the_weekly_index_goes_to_the_chat_once_unless_the_account_posted_it(conn):
+    from datetime import date
+
+    from tests.test_basket import index_fixture
+
+    index_fixture(conn)
+    sat = datetime(2026, 12, 12, 15, tzinfo=timezone.utc)
+    sent = []
+    result = xpost.sync_drafts(conn, _config(weekly_index=True), send=sent.append, now=sat)
+    assert result.index == "sent week of 2026-12-07"
+    text = xpost.compose_index(conn, _config(), date(2026, 12, 7))
+    assert sent == [xpost.index_draft_message(date(2026, 12, 7), text)]
+    assert xpost.sync_drafts(conn, _config(weekly_index=True), send=sent.append, now=sat).index == "nothing due"
+    assert xpost.sync_drafts(conn, _config(), send=sent.append, now=sat).index is None   # weekly_index off
+
+    conn.execute("DELETE FROM sync_state WHERE key = ?", (xpost.INDEX_DRAFTS_STATE,))
+    db.set_state(conn, xpost.INDEX_STATE, "2026-12-07")
+    conn.commit()
+    assert xpost.sync_drafts(conn, _config(weekly_index=True), send=sent.append, now=sat).index == "nothing due"
+    assert len(sent) == 1
+
+
+def test_the_pipeline_sends_drafts_when_asked_even_with_posting_off(conn, monkeypatch):
+    calls = []
+    monkeypatch.setattr(xpost, "sync", lambda *a, **k: pytest.fail("posting is off"))
+    monkeypatch.setattr(xpost, "sync_drafts",
+                        lambda *a, **k: calls.append(1) or (_ for _ in ()).throw(RuntimeError("telegram down")))
+    pipeline._post_to_x(conn, Config(x=XSettings(drafts_to_telegram=True)))   # raises inside; the run carries on
+    assert calls == [1]
+    pipeline._post_to_x(conn, Config())
+    assert calls == [1]
+
+
+def test_drafts_to_telegram_must_be_a_boolean():
+    assert _parse_x({"drafts_to_telegram": True}).drafts_to_telegram is True
+    assert _parse_x({}).drafts_to_telegram is False
+    with pytest.raises(ConfigError, match="drafts_to_telegram"):
+        _parse_x({"drafts_to_telegram": "yes"})

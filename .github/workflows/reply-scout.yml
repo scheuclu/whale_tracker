@@ -14,10 +14,13 @@ name: reply-scout
 # (GitHub drops many) only shifts the next run by a day. Dispatch with
 # `force` to run now.
 #
-# Cost per run, bounded by --max-posts: X bills $0.005 a post and $0.01 an
-# author returned (each once per UTC day), so 100 posts from ~90 authors is
-# about $1.40, plus one Gemini Flash call (a few cents). The repository is
-# public and so is this log: the script prints counts only.
+# Cost per run, bounded by --max-posts (40 since 2026-12-17, when the
+# operator began posting by hand and the credits went to reading): X bills
+# $0.005 a post and $0.01 an author returned (each once per UTC day), so 40
+# posts is about $0.30–0.40, plus one Gemini Flash call (a few cents). Only
+# posts by accounts with 10,000+ followers, or listed by hand, are
+# suggested. The repository is public and so is this log: the script prints
+# counts only.
 #
 # Secrets: X_API_KEY / X_API_SECRET (already there for the posts),
 # GEMINI_API_KEY (the pipeline's, already there; one call every other day,
@@ -41,7 +44,7 @@ on:
       max_posts:
         description: "Posts to read at most (X bills each)"
         type: string
-        default: "100"
+        default: "40"
 
 concurrency:
   group: reply-scout
@@ -101,7 +104,7 @@ jobs:
           MAX_POSTS: ${{ inputs.max_posts }}
         run: |
           set -euo pipefail
-          args=(--max-posts "${MAX_POSTS:-100}")
+          args=(--max-posts "${MAX_POSTS:-40}")
           if [ "${FORCE:-false}" = "true" ]; then args+=(--force); fi
           if [ "${DRY_RUN:-false}" = "true" ]; then args+=(--dry-run); fi
           npm run --silent reply-scout -- "${args[@]}"

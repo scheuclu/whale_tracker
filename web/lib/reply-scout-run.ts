@@ -67,7 +67,11 @@ export type ScoutDeps = {
   minLikes?: number;
 };
 
-export const DEFAULT_MAX_POSTS = 100;
+/**
+ * About $0.30–0.40 a run (X bills $0.005 a post and $0.01 an author): the
+ * operator posts by hand since 2026-12-17, and the credits go to reading.
+ */
+export const DEFAULT_MAX_POSTS = 40;
 export const DEFAULT_MIN_LIKES = 25;
 /** A filing first seen this many days back still has people posting about it. */
 export const FRESH_FILING_DAYS = 3;
@@ -106,10 +110,13 @@ export async function scoutTopics(now: Date): Promise<ScoutTopics> {
     .prepare(
       `SELECT p.first AS first, p.last AS last, MAX(f.first_seen_at) AS seen
        FROM filings f JOIN politicians p ON p.id = f.politician_id
-       WHERE f.status IN ${COUNTED} AND f.first_seen_at >= ?
+       WHERE f.status IN ${COUNTED} AND f.first_seen_at >= ? AND f.first_seen_at <= ?
        GROUP BY p.id ORDER BY seen DESC LIMIT 10`
     )
-    .all(new Date(now.getTime() - FRESH_FILING_DAYS * 86_400_000).toISOString()) as { first: string | null; last: string | null }[];
+    .all(new Date(now.getTime() - FRESH_FILING_DAYS * 86_400_000).toISOString(), now.toISOString()) as {
+    first: string | null;
+    last: string | null;
+  }[];
   const terms: string[] = [];
   for (const m of [...fresh, ...members(21, 10), ...members(365, 10)]) {
     const t = memberTerm(m.first, m.last);
