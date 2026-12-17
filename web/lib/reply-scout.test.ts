@@ -34,7 +34,7 @@ import {
   type ScoutRun,
 } from "./reply-scout.ts";
 import { geminiScoutModel, parseScoutOutput, SCOUT_MODEL, SCOUT_SYSTEM, scoutUserPrompt, type ModelCandidate, type ScoutModel } from "./reply-scout-model.ts";
-import { runScout, SearchStop, type SearchFn } from "./reply-scout-run.ts";
+import { readNothing, runScout, SearchStop, type SearchFn } from "./reply-scout-run.ts";
 import { createMemorySubscriptionBackend } from "./subscription-store.ts";
 
 const NOW = new Date("2026-12-12T14:00:00Z");
@@ -437,6 +437,43 @@ test("without a model the data drafts stand, a refused search stops the others, 
   assert.deepEqual(dry.run!.accountsAdded, ["example_big"], "a dry run says whom it would add");
   assert.equal(await backend.readByPath(ACCOUNTS_PATH), null, "and adds no one");
   assert.equal(await backend.readByPath(ACCOUNTS_PATH), null, "nor the list");
+});
+
+test("a run X refused before reading anything moves neither the wait nor the search window", async () => {
+  process.env.NEXT_PUBLIC_SITE_URL ??= "https://www.fatcatwatch.com";
+  const backend = createMemorySubscriptionBackend();
+  const refused = await runScout({
+    backend,
+    search: async () => {
+      throw new SearchStop("HTTP 402");
+    },
+    model: null,
+    modelName: null,
+    now: NOW,
+    log: () => {},
+  });
+  assert.ok(refused.run && readNothing(refused.run), "stored, and known to have read nothing");
+  assert.equal((await listRuns(backend)).length, 1);
+
+  const later = new Date(NOW.getTime() + 2 * 3_600_000);
+  const starts: string[] = [];
+  const r = await runScout({
+    backend,
+    search: async (_q, o) => {
+      starts.push(o.startTime);
+      return fixture();
+    },
+    model: null,
+    modelName: null,
+    now: later,
+    log: () => {},
+  });
+  assert.equal(r.skipped, null, "due without force: the refused run is not the last run");
+  assert.ok(starts.length > 0);
+  const window = later.getTime() - Date.parse(starts[0]);
+  assert.ok(window >= 47 * 3_600_000, `searched ${window / 3_600_000} h back, not since the refused run`);
+  assert.ok(!readNothing(r.run!));
+  assert.match((await runScout({ backend, search: async () => fixture(), model: null, modelName: null, now: later, log: () => {} })).skipped ?? "", /last run/);
 });
 
 test("the model is told the site's quoting rules, and strangers' text is fenced as data", () => {

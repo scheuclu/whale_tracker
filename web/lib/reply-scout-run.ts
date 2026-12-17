@@ -47,6 +47,18 @@ import type { SubscriptionBlobBackend } from "./subscription-store";
 /** Thrown by a search to stop the run's other searches (401, 402 credits spent, 429). */
 export class SearchStop extends Error {}
 
+/**
+ * A run that read nothing because its searches failed (credits spent, a bad
+ * key, an outage). It is stored, so /admin says why, but it is not "the last
+ * run": neither the 40-hour wait nor the next run's search window starts
+ * from it. On 2026-12-17 a scheduled run refused with 402 two hours before
+ * the top-up made the forced run after it search two hours of posts (6
+ * posts, 1 suggestion) instead of two days.
+ */
+export function readNothing(run: ScoutRun): boolean {
+  return run.postsRead === 0 && run.notes.some((n) => /^Search “.*” failed:/.test(n));
+}
+
 export type SearchFn = (q: ScoutQuery, opts: { maxResults: number; startTime: string }) => Promise<unknown>;
 
 export type ScoutDeps = {
@@ -265,7 +277,7 @@ export async function runScout(deps: ScoutDeps): Promise<ScoutResult> {
   const history = backend
     ? (await Promise.all(runPaths.map((p) => readRun(backend, p)))).filter((r): r is ScoutRun => r !== null)
     : [];
-  const last = history[0] ?? null;
+  const last = history.find((r) => !readNothing(r)) ?? null;
   if (!deps.force && last && !due(last.at, now)) {
     return { run: null, pathname: null, skipped: `the last run was at ${last.at}` };
   }
