@@ -769,7 +769,12 @@ parser stays faithful to the PDF and the UI flags the row rather than
   replies in the admin window, every other day, and permanently store
   interesting accounts to check again"). Scheduled daily, it runs only 40
   hours after the last stored run (`MIN_HOURS_BETWEEN_RUNS`), so a dropped
-  schedule shifts it a day; dispatch with `force` to run now. A run reads
+  schedule shifts it a day; dispatch with `force` to run now. A run whose
+  searches failed before it read anything (`readNothing`: 402 credits
+  spent, a bad key) is stored, so /admin says why, but is not the last
+  run: neither the wait nor the next search window starts from it (on
+  2026-12-17 one stored two hours before a top-up left the forced run
+  after it two hours of posts). A run reads
   recent X posts (app-only bearer, recent search, one page per query, at
   most `--max-posts` (40 since 2026-12-17; 100 before) posts, since the
   last run and ≤ 48 h old): the
