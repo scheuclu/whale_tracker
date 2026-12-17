@@ -43,8 +43,15 @@ export const MIN_HOURS_BETWEEN_RUNS = 40;
 export const MAX_POST_AGE_HOURS = 48;
 /** The scout's account list stops growing here (each account costs reads on every run). */
 export const MAX_ACCOUNTS = 60;
-/** The scout adds an account to the list only with at least this many followers. */
-export const MIN_FOLLOWERS_TO_TRACK = 2_000;
+/**
+ * A popular account: replies go under their posts, where people read them
+ * (asked for on 2026-12-17: "reply on the posts of popular accounts"). A
+ * post by an author with fewer followers is no candidate unless the operator
+ * put the author on the list by hand.
+ */
+export const MIN_FOLLOWERS = 10_000;
+/** The scout adds an account to the list only when its posts could be suggested. */
+export const MIN_FOLLOWERS_TO_TRACK = MIN_FOLLOWERS;
 export const MAX_SUGGESTIONS = 6;
 /** Posts handed to the model per run, after the engagement ranking. */
 export const MAX_CANDIDATES = 20;
@@ -534,17 +541,27 @@ export function discoveryQueries(topics: ScoutTopics, minLikes: number): ScoutQu
 export type Candidate = { post: ScoutPost; author: ScoutAuthor; score: number; tracked: boolean };
 
 /**
- * Which posts are worth the model's look: unseen, not ours, open to
+ * Which posts are worth the model's look: by a popular account (at least
+ * `MIN_FOLLOWERS`, or put on the list by hand), unseen, not ours, open to
  * replies, recent, in English, at most two per author, the most engaged
  * first (a listed account's posts count half again).
  */
 export function pickCandidates(
   posts: ScoutPost[],
   authors: ScoutAuthor[],
-  opts: { now: Date; seen: Set<string>; tracked: ScoutAccount[]; limit?: number; maxAgeHours?: number; perAuthor?: number }
+  opts: {
+    now: Date;
+    seen: Set<string>;
+    tracked: ScoutAccount[];
+    limit?: number;
+    maxAgeHours?: number;
+    perAuthor?: number;
+    minFollowers?: number;
+  }
 ): Candidate[] {
   const maxAge = (opts.maxAgeHours ?? MAX_POST_AGE_HOURS) * 3_600_000;
   const perAuthor = opts.perAuthor ?? 2;
+  const minFollowers = opts.minFollowers ?? MIN_FOLLOWERS;
   const byId = new Map<string, ScoutPost>();
   for (const p of posts) if (!byId.has(p.id)) byId.set(p.id, p);
   const out: Candidate[] = [];
@@ -557,7 +574,9 @@ export function pickCandidates(
     const age = opts.now.getTime() - Date.parse(post.createdAt);
     if (!Number.isFinite(age) || age > maxAge || age < -3_600_000) continue;
     if (!post.text.trim()) continue;
-    const tracked = opts.tracked.some((a) => (a.id && a.id === author.id) || same(a.username, author.username));
+    const listed = opts.tracked.find((a) => (a.id && a.id === author.id) || same(a.username, author.username));
+    const tracked = listed !== undefined;
+    if (author.followers < minFollowers && listed?.addedBy !== "admin") continue;
     const engagement = post.likes + 2 * post.reposts + 3 * post.quotes + post.replies;
     out.push({ post, author, tracked, score: Math.round(engagement * (tracked ? 1.5 : 1)) });
   }

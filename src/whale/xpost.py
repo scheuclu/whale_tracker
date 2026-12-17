@@ -1265,14 +1265,16 @@ def latest_index_week(conn: sqlite3.Connection) -> date | None:
     return monday
 
 
-def index_week_due(conn: sqlite3.Connection, now: datetime) -> date | None:
-    """The latest covered week, if it has not been posted and is not old news."""
+def index_week_due(conn: sqlite3.Connection, now: datetime,
+                   keys: tuple[str, ...] = (INDEX_STATE,)) -> date | None:
+    """The latest covered week, if it is not recorded under any of `keys`
+    (posted, or sent as a draft) and is not old news."""
     monday = latest_index_week(conn)
     if monday is None:
         return None
     if monday + timedelta(days=6) < now.date() - timedelta(days=INDEX_MAX_AGE_DAYS):
         return None
-    if db.get_state(conn, INDEX_STATE) == monday.isoformat():
+    if any(db.get_state(conn, key) == monday.isoformat() for key in keys):
         return None
     return monday
 
@@ -1340,6 +1342,169 @@ def sync_index(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
     conn.commit()
     log.info("x: posted the weekly index for %s as %s", monday, post_id)
     return f"posted week of {monday}"
+
+
+# --- the same posts, by hand ----------------------------------------------------
+
+# The operator posts by hand (`x.drafts_to_telegram`, decided 2026-12-17: X
+# bills every API post, a person's post from the app costs nothing). Each
+# finished day's thread goes to the operator's Telegram chat once, with the
+# text `sync` would have posted. sync_state keys, kept apart from the
+# account's own (THREAD_STATE, INDEX_STATE): the last day sent, JSON
+# {day, status, at}; the Monday of the last weekly index post sent.
+DRAFTS_STATE = "x_thread_drafts"
+INDEX_DRAFTS_STATE = "x_index_drafts_week"
+# Telegram's message limit is 4,096 characters; a little room under it.
+DRAFT_MESSAGE_LIMIT = 4000
+
+
+def intent_url(text: str) -> str:
+    """X's compose page with `text` filled in."""
+    return "https://x.com/intent/post?text=" + urllib.parse.quote(text, safe="")
+
+
+def _pack(blocks: list[str]) -> list[str]:
+    """Telegram messages holding `blocks` in order, split only between blocks."""
+    messages, current = [], ""
+    for block in blocks:
+        if current and len(current) + 2 + len(block) > DRAFT_MESSAGE_LIMIT:
+            messages.append(current)
+            current = ""
+        current = f"{current}\n\n{block}" if current else block
+    if current:
+        messages.append(current)
+    return messages
+
+
+def draft_messages(thread: Thread) -> list[str]:
+    """The day's thread as Telegram HTML, ready to post by hand: the overview
+    with a link that opens X's composer on it, then each reply in thread
+    order, each post in a block of its own to copy."""
+    if thread.head is None:
+        return []
+    day = thread.day
+    n = len(thread.replies)
+    blocks = [f"🧵 <b>X thread for {day:%a %b} {day.day}</b>: post the overview, then reply to "
+              f"your own last post with each reply in turn ({n} {'reply' if n == 1 else 'replies'})."
+              if n else f"🧵 <b>X post for {day:%a %b} {day.day}</b>",
+              f'<b>Overview</b> · <a href="{intent_url(thread.head)}">open in X</a>\n'
+              f"<pre>{telegram.esc(thread.head)}</pre>"]
+    for i, (_, text) in enumerate(thread.replies, 1):
+        blocks.append(f"<b>Reply {i} of {n}</b>\n<pre>{telegram.esc(text)}</pre>")
+    return _pack(blocks)
+
+
+def index_draft_message(monday: date, text: str) -> str:
+    return (f'📊 <b>Weekly X post, week of {monday:%b} {monday.day}</b> · '
+            f'<a href="{intent_url(text)}">open in X</a>\n<pre>{telegram.esc(text)}</pre>')
+
+
+@dataclass
+class DraftResult:
+    days: list[str] = field(default_factory=list)
+    index: str | None = None
+    stopped: str | None = None
+    previews: list[str] = field(default_factory=list)
+
+    def summary(self) -> str:
+        out = "; ".join(self.days) or "no thread due"
+        if self.index:
+            out += f"; weekly index: {self.index}"
+        return out + (f"; stopped: {self.stopped}" if self.stopped else "")
+
+
+def sync_drafts(conn: sqlite3.Connection, config: Config, dry_run: bool = False,
+                send=None, now: datetime | None = None) -> DraftResult:
+    """Send each finished day's thread to the operator's Telegram chat once,
+    to post by hand, and the weekly index post when it is due
+    (`x.weekly_index`). A day goes out on the first run after it ends; the
+    first run of the step sends yesterday's. A failed send is tried again
+    next run, all of the day's messages again, while the day is within
+    THREAD_MAX_AGE_DAYS of yesterday. A day the account itself posted is not
+    sent. A dry run prints the messages and records nothing."""
+    result = DraftResult()
+    now = now or datetime.now(timezone.utc)
+    if send is None:
+        token, chat = config.telegram_bot_token, config.telegram_chat_id
+        if not (token and chat):
+            result.stopped = "Telegram not configured (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)"
+            return result
+
+        def send(text: str) -> None:
+            telegram.send_message(token, chat, text)
+
+    yesterday = eastern_day(now) - timedelta(days=1)
+    oldest = yesterday - timedelta(days=THREAD_MAX_AGE_DAYS)
+    raw = db.get_state(conn, DRAFTS_STATE)
+    try:
+        last = date.fromisoformat(json.loads(raw)["day"]) if raw else None
+    except (ValueError, KeyError, TypeError):
+        last = None
+    if last is None:
+        # The first run starts with yesterday, and remembers that before it
+        # sends, so a send that fails is retried rather than skipped.
+        last = yesterday - timedelta(days=1)
+        if not dry_run:
+            db.set_state(conn, DRAFTS_STATE, json.dumps({"day": last.isoformat(), "status": "start",
+                                                         "at": _iso(now)}))
+            conn.commit()
+    posted = thread_state(conn) or {}
+    day = max(last + timedelta(days=1), oldest)
+    while day <= yesterday:
+        label = f"{day:%b} {day.day}"
+        thread = build_thread(conn, config, day)
+        if posted.get("day") == day.isoformat() and posted.get("status") == "posted":
+            status = "posted_by_account"
+            result.days.append(f"{label}: posted by the account")
+        elif thread.head is None:
+            status = "empty"
+            result.days.append(f"{label}: nothing for X")
+        else:
+            messages = draft_messages(thread)
+            if dry_run:
+                result.previews.extend(messages)
+            else:
+                try:
+                    for message in messages:
+                        send(message)
+                except Exception as exc:
+                    log.warning("x drafts: %s not sent: %s", day, exc)
+                    result.stopped = str(exc)[:160]
+                    return result
+            status = "sent"
+            result.days.append(f"{label}: overview and {len(thread.replies)} replies"
+                               + (" (dry run)" if dry_run else ""))
+        if not dry_run:
+            db.set_state(conn, DRAFTS_STATE, json.dumps({"day": day.isoformat(), "status": status,
+                                                         "at": _iso(now)}))
+            conn.commit()
+        day += timedelta(days=1)
+
+    if config.x.weekly_index:
+        result.index = _send_index_draft(conn, config, dry_run, send, now, result)
+    return result
+
+
+def _send_index_draft(conn, config: Config, dry_run: bool, send, now: datetime,
+                      result: DraftResult) -> str:
+    monday = index_week_due(conn, now, keys=(INDEX_STATE, INDEX_DRAFTS_STATE))
+    if monday is None:
+        return "nothing due"
+    text = compose_index(conn, config, monday)
+    if text is None:
+        return f"week of {monday} not ready"
+    message = index_draft_message(monday, text)
+    if dry_run:
+        result.previews.append(message)
+        return f"previewed week of {monday}"
+    try:
+        send(message)
+    except Exception as exc:
+        log.warning("x drafts: weekly index for %s not sent: %s", monday, exc)
+        return f"week of {monday} not sent: {str(exc)[:160]}"
+    db.set_state(conn, INDEX_DRAFTS_STATE, monday.isoformat())
+    conn.commit()
+    return f"sent week of {monday}"
 
 
 def preview(conn: sqlite3.Connection, config: Config, limit: int,

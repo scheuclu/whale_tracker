@@ -771,15 +771,19 @@ parser stays faithful to the PDF and the UI flags the row rather than
   hours after the last stored run (`MIN_HOURS_BETWEEN_RUNS`), so a dropped
   schedule shifts it a day; dispatch with `force` to run now. A run reads
   recent X posts (app-only bearer, recent search, one page per query, at
-  most `--max-posts` (100) posts, since the last run and ≤ 48 h old): the
+  most `--max-posts` (40 since 2026-12-17; 100 before) posts, since the
+  last run and ≤ 48 h old): the
   **listed accounts first** (`from:` batches within X's 512 characters,
   filtered to the subject, since they post about everything and every
   returned post is billed), then topic searches built from the database
   (members whose filing came in within `FRESH_FILING_DAYS` (3) first —
   Pelosi's one-row condo filing of 2026-12-11 was news and matched no
   count-based rule — then the members with the most trades in recent
-  filings, the tickers most members traded, `min_likes:`). Each candidate (unseen, open to replies, English,
-  two per author, most engaged first, a listed account's posts ×1.5) is
+  filings, the tickers most members traded, `min_likes:`). Each candidate
+  is a post by a **popular account** (`MIN_FOLLOWERS`, 10,000, or listed
+  by hand on /admin; asked for on 2026-12-17: "reply on the posts of
+  popular accounts"), unseen, open to replies, English, two per author,
+  most engaged first, a listed account's posts ×1.5; it is
   grounded by `replyDrafts` on its text and link; **one Gemini call**
   (`reply-scout-model.ts`, REST like the chat, `gemini-3.8-flash` at high
   thinking, JSON in a response schema, `QUOTING_RULES` embedded, strangers'
@@ -800,7 +804,9 @@ parser stays faithful to the PDF and the UI flags the row rather than
   the most engaged posts that name something, each with a data draft not
   yet used that run, and no new accounts.
   **The list is permanent** (`reply-scout/accounts.json`): the scout adds
-  an author the model would follow with ≥ 2,000 followers up to 60 accounts,
+  an author the model would follow with ≥ 10,000 followers
+  (`MIN_FOLLOWERS_TO_TRACK` = `MIN_FOLLOWERS`: an account whose posts can
+  never be suggested is reads wasted) up to 60 accounts,
   /admin adds and removes by hand, and a removed handle (`removed`) is never
   added back by the scout. (The scout adds an author the model would
   follow.) A list update that fails is a note on the run, never the
@@ -812,7 +818,7 @@ parser stays faithful to the PDF and the UI flags the row rather than
   repository: it is public, and so is the CI log, which prints counts only
   (never a handle or a post; X's error detail can quote the query, so only
   its status and title are kept). Cost per run: X bills $0.005 a post and
-  $0.01 an author returned (once per UTC day), so ~$1–1.50 for 100 posts
+  $0.01 an author returned (once per UTC day), so ~$0.30–0.40 for 40 posts
   (authors cost more than posts), plus a few cents of Gemini; the run
   stores its estimate. Insider drafts say they count Form 4 filings of
   `INSIDER_MIN_FILING_USD` ($50k, `insiders.min_trade_usd`, a test reads
@@ -830,6 +836,22 @@ parser stays faithful to the PDF and the UI flags the row rather than
   content (400/403) is `rejected` and never sent again. **One cashtag per
   post**: the API refuses a second (403), so only the first keeps its `$`.
   Off by default (`x.enabled`), like the digest.
+- **Posting by hand** (`x.drafts_to_telegram`, decided 2026-12-17): X bills
+  every API post and the operator's own post from the app costs nothing,
+  so `x.enabled` is off and the credits go to the reply scout's reading.
+  `xpost.sync_drafts` sends each finished day's thread to the operator's
+  Telegram chat on the first run after the day ends: the text `sync`
+  would have posted (`build_thread`, same caps and order), the overview
+  with an X compose link (`intent/post`), each reply after it in its own
+  `<pre>` block, split between posts under Telegram's 4,096 characters;
+  and the weekly index post when it is due. It writes no `x_posts` row.
+  State: `sync_state.x_thread_drafts` (the last day sent; the first run
+  starts with yesterday and records that before it sends) and
+  `x_index_drafts_week`. A failed send leaves the day to the next run,
+  all of its messages again, while the day is within
+  `THREAD_MAX_AGE_DAYS` of yesterday; a day or week the account posted
+  itself is not sent. Independent of `x.enabled`, never raises into the
+  run, a dry run prints and records nothing.
 
 ## Public Telegram channel (`telegram.public_channel`, `channel.py`)
 

@@ -1579,21 +1579,32 @@ def _post_to_x(conn: sqlite3.Connection, config: Config, dry_run: bool = False) 
     """Post each finished day's alerts to the public X account as one thread
     (xpost.py). After every message step; never raises: a post that fails is
     tried again next run, and nothing here may cost a Telegram message or
-    the commit."""
-    if not config.x.enabled:
-        return
-    try:
-        from . import xpost
+    the commit. With `x.drafts_to_telegram` the same posts go to the
+    operator's Telegram chat as text to post by hand, whether or not the
+    account posts them itself."""
+    if config.x.enabled:
+        try:
+            from . import xpost
 
-        result = xpost.sync(conn, config, dry_run=dry_run)
-        for text in result.previews:
-            print("\n" + "─" * 60 + "\n[X] " + text)
-        log.info("x: %s", result.summary())
-        # A refused key, spent credits or a rate limit stops every post alike.
-        if config.x.weekly_index and not result.stopped:
-            log.info("x weekly index: %s", xpost.sync_index(conn, config, dry_run=dry_run))
-    except Exception:
-        log.exception("x posting failed")
+            result = xpost.sync(conn, config, dry_run=dry_run)
+            for text in result.previews:
+                print("\n" + "─" * 60 + "\n[X] " + text)
+            log.info("x: %s", result.summary())
+            # A refused key, spent credits or a rate limit stops every post alike.
+            if config.x.weekly_index and not result.stopped:
+                log.info("x weekly index: %s", xpost.sync_index(conn, config, dry_run=dry_run))
+        except Exception:
+            log.exception("x posting failed")
+    if config.x.drafts_to_telegram:
+        try:
+            from . import xpost
+
+            drafts = xpost.sync_drafts(conn, config, dry_run=dry_run)
+            for text in drafts.previews:
+                print("\n" + "─" * 60 + "\n[X draft] " + text)
+            log.info("x drafts: %s", drafts.summary())
+        except Exception:
+            log.exception("x drafts failed")
 
 
 def _post_to_channel(conn: sqlite3.Connection, config: Config, dry_run: bool = False) -> None:
