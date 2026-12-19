@@ -82,31 +82,108 @@ def test_weighted_length_counts_links_as_23_and_wide_characters_as_2():
 
 def test_a_filing_post_sums_each_assets_ranges_and_links_the_filing_on_the_member_page(conn):
     fid = _member_filing(conn, [
-        dict(action="purchase", ticker="MU", **B1), dict(action="purchase", ticker="MU", **B1),
-        dict(action="purchase", ticker="MU", **B1), dict(action="sale_partial", ticker="AVGO", **B4),
+        dict(action="purchase", ticker="MU", **B4), dict(action="purchase", ticker="MU", **B4),
+        dict(action="purchase", ticker="MU", **B4), dict(action="sale_partial", ticker="AVGO", **B4),
     ])
     text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
     assert text == (
         "🏛 Rep. John J. McGuire III (R-VA5) disclosed 4 trades:\n"
-        "↘ Sold part of $AVGO · $100k–$250k\n"
-        "↗ Bought MU ×3 · $3,003–$45k\n"
+        "↗ Bought $MU ×3 · $300k–$750k\n"
+        "↘ Sold part of AVGO · $100k–$250k\n"
         "Traded Sep 24 · filed Nov 1 (38 days later)\n"
         f"{BASE}/members/john-j-mcguire-iii-m001239?utm_source=x#filing-20035484")
 
 
+def test_small_trades_are_counted_not_listed_and_big_names_come_first(conn):
+    """Asked for on 2026-12-19: no amount up to $50k listed, big names
+    (S&P 500) more visible. A small trade in a big name is named without its
+    amount; other small trades are only counted."""
+    fid = _member_filing(conn, [
+        dict(action="purchase", ticker="SMLX", **B4),              # large, unknown name
+        dict(action="purchase", ticker="NVDA", **B4),              # large, big name
+        dict(action="purchase", ticker="AAPL", **B1),              # small, big name
+        dict(action="sale", ticker="MSFT", lo=1_500_100, hi=5_000_000),   # $15,001–$50,000: still small
+        dict(action="sale", ticker="TINY", **B1), dict(action="sale", ticker="TINY", **B1),
+        dict(action="purchase", ticker="WEE", **B1),
+    ])
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config(), link=False)
+    assert text == (
+        "🏛 Rep. John J. McGuire III (R-VA5) disclosed 7 trades:\n"
+        "↗ Bought $NVDA · $100k–$250k\n"
+        "↘ Sold, up to $50k: MSFT\n"                    # the larger of the two small ones first
+        "↗ Bought, up to $50k: AAPL\n"
+        "↗ Bought SMLX · $100k–$250k\n"
+        "+ 3 smaller trades, up to $50k each\n"
+        "Traded Sep 24 · filed Nov 1 (38 days later)")
+    assert "$1,001" not in text and "$15k" not in text
+
+
+def test_a_line_of_small_trades_in_big_names_names_five_and_counts_the_rest(conn):
+    big = ["AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "JPM", "V"]
+    fid = _member_filing(conn, [dict(action="sale", ticker=t, **B1) for t in big]
+                         + [dict(action="purchase", ticker="NVDA", **B4)])
+    lines = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config(), link=False).splitlines()
+    assert lines[1:3] == ["↗ Bought $NVDA · $100k–$250k",
+                          "↘ Sold, up to $50k each: AAPL, MSFT, AMZN, GOOGL, META and 3 more"]
+
+
+def test_a_filing_of_small_trades_in_small_names_is_counted_in_the_overview_not_a_reply(conn):
+    fid = _member_filing(conn, [dict(action="sale", ticker="TINY", **B1), dict(action="purchase", ticker="WEE", **B1),
+                                dict(action="purchase", ticker="WEE", **B1)])
+    alert = _alert(conn, stats.FILING_KIND, filing_id=fid)
+    text = xpost.compose(conn, alert, _config(), link=False)
+    assert text.splitlines()[0] == "🏛 Rep. John J. McGuire III (R-VA5) disclosed 3 trades, each up to $50k"
+    assert xpost.filing_is_minor(conn, alert, _config())
+    _three_clusters(conn)
+    sent = _Sender()
+    _run_day(conn, send=sent)
+    head, *replies = [text for text, _ in sent.posts]
+    assert "🏛 Rep. McGuire disclosed 3 trades" in head and "Highlights in the thread" in head
+    assert len(replies) == 3 and not any(r.startswith("🏛") for r in replies)
+
+
+def test_a_big_name_comes_first_in_the_thread_and_leads_the_overview(conn):
+    _insider_buys(conn, [900_000_000])                                  # Co 0 (INA), $9M
+    fid = _insider_filing(conn, ticker="JBL", accession="jbl", issuer=("0000898293", "JABIL INC"),
+                          owners=[("77", "Dastoor Michael", 1, 1, 0, "CEO")])
+    _alert(conn, stats.INSIDER_FILING_KIND, ticker="JBL", direction="sell", insider_filing_id=fid,
+           volume_min_cents=630_000_000, volume_max_cents=630_000_000)
+    small = _member_filing(conn, [dict(action="sale", ticker="TINY", **B4)], doc="1")
+    _alert(conn, stats.FILING_KIND, filing_id=small)
+    big = _member_filing(conn, [dict(action="purchase", ticker="KO", **B1)], doc="2")
+    _alert(conn, stats.FILING_KIND, filing_id=big)                     # logged after, first among filings
+    sent = _Sender()
+    _run_day(conn, send=sent)
+    head, *replies = [text for text, _ in sent.posts]
+    assert head.splitlines()[1] == "⭐ Big names: $JBL and KO"          # large ones first
+    assert replies[0] == ("🏛 Rep. John J. McGuire III (R-VA5) bought $KO, up to $50k\n"
+                          "Traded Sep 24 · filed Nov 1 (38 days later)")
+    assert replies[1].startswith("🏛 ") and "TINY" in replies[1]
+    assert "JABIL" in replies[2] and "INA" in replies[3]               # a big-name sale before an unknown's buy
+
+
 def test_a_one_asset_filing_is_one_sentence_with_the_range_and_the_delay(conn):
     fid = _member_filing(conn, [dict(action="sale", ticker="KO", tx_date="2026-10-28",
-                                     lo=1_500_100, hi=5_000_000)], filing_date="2026-11-26")
+                                     lo=5_000_100, hi=10_000_000)], filing_date="2026-11-26")
     text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
     assert text == (
-        "🏛 Rep. John J. McGuire III (R-VA5) sold $15k–$50k of $KO\n"
+        "🏛 Rep. John J. McGuire III (R-VA5) sold $50k–$100k of $KO\n"
         "Traded Oct 28 · filed Nov 26 (29 days later)\n"
         f"{BASE}/members/john-j-mcguire-iii-m001239?utm_source=x#filing-20035484")
-    fid = _member_filing(conn, [dict(action="sale_partial", ticker="NVDA", **B1),
-                                dict(action="sale_partial", ticker="NVDA", **B1)], doc="2")
+    fid = _member_filing(conn, [dict(action="sale_partial", ticker="NVDA", **B4),
+                                dict(action="sale_partial", ticker="NVDA", **B4)], doc="2")
     text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
-    assert text.startswith("🏛 Rep. John J. McGuire III (R-VA5) sold $2,002–$30k of $NVDA in 2 trades "
+    assert text.startswith("🏛 Rep. John J. McGuire III (R-VA5) sold $200k–$500k of $NVDA in 2 trades "
                            "(partial sale)\n")
+    # Up to $50k: no amount, only that bound.
+    fid = _member_filing(conn, [dict(action="sale", ticker="KO", lo=1_500_100, hi=5_000_000)], doc="3")
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
+    assert text.startswith("🏛 Rep. John J. McGuire III (R-VA5) sold $KO, up to $50k\n")
+    fid = _member_filing(conn, [dict(action="sale_partial", ticker="NVDA", **B1),
+                                dict(action="sale_partial", ticker="NVDA", **B1)], doc="4")
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config())
+    assert text.startswith("🏛 Rep. John J. McGuire III (R-VA5) sold part of $NVDA in 2 trades, "
+                           "up to $50k in all\n")
 
 
 def test_a_filing_with_no_stock_fund_or_option_is_not_for_x(conn):
@@ -120,9 +197,9 @@ def test_a_filing_with_no_stock_fund_or_option_is_not_for_x(conn):
         assert xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config()) is None
     # One stock among them is enough, and leads the post even when smaller.
     fid = _member_filing(conn, [dict(action="purchase", asset_name="US Treasury Bill", asset_type="GS", **B4),
-                                dict(action="purchase", ticker="PG", **B1)], doc="99")
+                                dict(action="purchase", ticker="SMLX", lo=5_000_100, hi=10_000_000)], doc="99")
     lines = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _config()).splitlines()
-    assert lines[1:3] == ["↗ Bought $PG · $1,001–$15k", "↗ Bought US Treasury Bill · $100k–$250k"]
+    assert lines[1:3] == ["↗ Bought $SMLX · $50k–$100k", "↗ Bought US Treasury Bill · $100k–$250k"]
 
 
 def test_the_date_line_never_prints_a_contradiction(conn):
@@ -552,7 +629,7 @@ def test_a_day_is_one_thread_the_overview_then_each_alert_replying_to_the_last(c
 def test_only_the_overview_carries_a_link(conn):
     """X bills a post with a link about 13× a plain one: the replies have
     none, and the room it took goes to the lines it would have dropped."""
-    fid = _member_filing(conn, [dict(action="purchase", ticker=f"T{i}", **B1) for i in range(12)]
+    fid = _member_filing(conn, [dict(action="purchase", ticker=f"T{i}", **B4) for i in range(12)]
                          + [dict(action="sale", ticker="ZZ", asset_type="GS", **B1)])
     _alert(conn, stats.FILING_KIND, filing_id=fid)
     _three_clusters(conn)
@@ -747,12 +824,12 @@ def test_the_overview_counts_the_day_and_links_the_alert_log(conn):
     head = sent.posts[0][0]
     assert head == (
         "🐱 Thu Dec 10 at a glance\n"
+        "⭐ Big names: $NVDA, KO, BG and PG\n"            # one cashtag a post; PG only in small trades
         "🏛 Rep. McGuire disclosed 2 trades\n"
-        "🔥 4 members of Congress bought $NVDA\n"
-        "🔥 Insiders bought together at BG and UEC\n"     # one cashtag a post
+        "🔥 4 members of Congress bought NVDA\n"
+        "🔥 Insiders bought together at BG and UEC\n"
         "💼 Insider buys at 2 companies\n"
-        "Largest buy: $11.2M at Co 1 (INB), shares × reported price\n"
-        "In the thread 🧵\n"
+        "In the thread 🧵\n"                               # the largest buy did not fit
         f"{BASE}/alerts?utm_source=x")
     # No congressional sum or midpoint in the overview: the replies carry the ranges.
     assert "≥" not in head and "–" not in head
@@ -778,7 +855,7 @@ def test_the_overview_drops_detail_until_it_fits(conn):
     _run_day(conn, send=sent)
     head = sent.posts[0][0]
     assert xpost.weighted_length(head) <= 280
-    assert head.startswith("🐱 Thu Dec 10 at a glance\n🏛 5 members of Congress disclosed 5 trades")
+    assert head.startswith("🐱 Thu Dec 10 at a glance\n⭐ Big names: $PG\n🏛 5 members of Congress disclosed 5 trades")
     assert "Largest buy" not in head and head.endswith(f"Highlights in the thread 🧵\n{BASE}/alerts?utm_source=x")
 
 

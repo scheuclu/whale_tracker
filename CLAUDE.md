@@ -694,8 +694,9 @@ parser stays faithful to the PDF and the UI flags the row rather than
   `x.max_replies` (10) replies in all per day's thread; the overview counts
   the whole day and says "Highlights in the thread" when some are left out.
   The thread runs in `_priority` order — congressional cluster,
-  congressional filing, insider cluster, insider buy, insider sale, largest
-  first — so a Form 4 day never pushes a member down the thread. An insider filing
+  congressional filing, insider cluster, insider filing, each with a big
+  name first, then insider buys before sales, largest first — so a Form 4
+  day never pushes a member down the thread. An insider filing
   whose own rows disagree on the price by more than 20×
   (`stats.form4_prices_disagree`: LOOP's $203.00 beside $0.2030, a $3.2B
   phantom the stored `implausible` flag missed) is not posted.
@@ -708,6 +709,24 @@ parser stays faithful to the PDF and the UI flags the row rather than
   that contradicts the filing date drops the line to "Filed Dec 2", never a
   negative delay. A post must fit X's weighted 280 (links 23, wide characters
   2): the largest lines are kept and the rest counted.
+- **Small trades and big names** (asked for on 2026-12-19: "a lot of small
+  amounts of unimportant companies; don't list amounts under 50K, make a big
+  name more visible"). A filing's line (one asset and direction, its trades'
+  brackets summed) whose range tops out at `SMALL_TRADE_MAX_CENTS` ($50,000)
+  or less is small. It is never listed with its amount. A small line in a
+  **big name** (`big_names.py`: the S&P 500 by symbol and by SEC CIK, read
+  from Wikipedia's constituents table, `AS_OF` dated; refresh it there) is
+  named by direction without amounts (`↘ Sold, up to $50k each: ADBE, TDY
+  … and 19 more`, five names a line), and the rest is counted (`+ 28
+  smaller trades, up to $50k each`). "Up to $50k" is the bracket's own
+  bound, never a figure. Lines run big names first, then the small big
+  names, then other large lines. A filing of small trades in small names
+  only (`filing_is_minor`) is counted in the overview but is no reply. The
+  overview's second line names the day's big names (`⭐ Big names: $NVDA,
+  KO …`): those in convergences, insider filings and large trades first,
+  then those only in small trades. A big name is a label on a row and never
+  enters a figure. The open-ended top bracket is never small, and a
+  transcribed line has no amount and so no size.
 - **A linked post about one filing links that filing** (the thread's
   replies have no link; the fragment rule is for every post that does), not
   the top of the page:

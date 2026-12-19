@@ -76,7 +76,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
-from . import db, stats, telegram
+from . import big_names, db, stats, telegram
 from .amounts import _usd
 from .config import Config
 
@@ -114,6 +114,15 @@ INSIDER_ACTION = {"buy": "purchase", "sell": "sale"}
 # minutes apart, so alerts of one issuer and direction closer than this are
 # one run's burst.
 BURST_GAP = timedelta(minutes=10)
+# A filing's line (one asset, one direction, its trades summed) whose range
+# tops out at or under this is a small trade: never listed with its amount
+# (asked for on 2026-12-19: "don't explicitly list small amounts under
+# 50K"). A big name is still named; the rest is counted. The open-ended top
+# bracket is never small, and a scan's lines carry no amount, so no size.
+SMALL_TRADE_MAX_CENTS = 5_000_000
+SMALL = "up to $50k"
+# Big names a line of small trades names before "and N more".
+SMALL_NAMES_SHOWN = 5
 
 
 # --- length -------------------------------------------------------------------
@@ -410,13 +419,16 @@ def _is_equity(row: dict, equity_types: set[str]) -> bool:
     return bool(row.get("ticker")) and (row.get("asset_type") or "").upper() in equity_types
 
 
-def _filing_post(conn, alert, config: Config, link: bool = True) -> str | None:
-    if alert["filing_id"] is None:
+def _filing_view(conn, filing_id: int | None, config: Config) -> dict | None:
+    """A congressional filing as the feed sees it: the filing, its rows and
+    `_filing_lines`; None when the feed does not carry it (an unread scan, no
+    stock, fund or option among its rows)."""
+    if filing_id is None:
         return None
     filing = conn.execute(
         """SELECT f.*, p.full_name AS member_name, p.party, p.bioguide_id, p.chamber AS member_chamber
            FROM filings f LEFT JOIN politicians p ON p.id = f.politician_id WHERE f.id = ?""",
-        (alert["filing_id"],)).fetchone()
+        (filing_id,)).fetchone()
     if filing is None:
         return None
     rows = [dict(r) for r in db.transactions_for_filing(conn, filing["id"])]
@@ -425,18 +437,56 @@ def _filing_post(conn, alert, config: Config, link: bool = True) -> str | None:
     equity_types = {t.upper() for t in config.alerts.cluster_asset_types}
     if not any(_is_equity(r, equity_types) for r in rows):
         return None  # Treasuries, bonds, private funds: housekeeping, on the dashboard
+    transcribed = any(r.get("transcribed") for r in rows)
+    return {"filing": filing, "rows": rows, "transcribed": transcribed,
+            "lines": _filing_lines(rows, transcribed, equity_types)}
+
+
+def _small_lines(lines: list[dict]) -> list[str]:
+    """Small trades in big names, by name and direction, without amounts:
+    `↗ Bought, up to $50k each: $AAPL, MSFT`."""
+    by_verb: dict[str, list[str]] = {}
+    for line in lines:
+        verb = VERB["sale" if line["action"] == "sale_partial" else line["action"]] \
+            if line["action"] in VERB else line["action"]
+        by_verb.setdefault(verb, []).append(line["what"])
+    out = []
+    for verb, whats in by_verb.items():
+        shown, rest = whats[:SMALL_NAMES_SHOWN], len(whats) - SMALL_NAMES_SHOWN
+        names = ", ".join(shown) + (f" and {rest} more" if rest > 0 else "")
+        out.append(f"{verb}, {SMALL}{' each' if len(whats) > 1 else ''}: {names}")
+    return out
+
+
+def _filing_post(conn, alert, config: Config, link: bool = True) -> str | None:
+    view = _filing_view(conn, alert["filing_id"], config)
+    if view is None:
+        return None
+    filing, rows, transcribed, lines = view["filing"], view["rows"], view["transcribed"], view["lines"]
     name = filing["member_name"] or filing["filer_name"]
     state, district = _state_district(filing["state_district"])
     member = telegram.member_label(name, filing["party"], state, district,
                                    filing["member_chamber"] or filing["chamber"])
-    transcribed = any(r.get("transcribed") for r in rows)
-    lines = _filing_lines(rows, transcribed, equity_types)
+    # Big names first, a small trade in one by name only; other small
+    # trades only counted (SMALL_TRADE_MAX_CENTS).
+    large_big = [line for line in lines if not line["small"] and line["big"]]
+    small_big = [line for line in lines if line["small"] and line["big"]]
+    large_rest = [line for line in lines if not line["small"] and not line["big"]]
+    smaller = sum(line["n"] for line in lines if line["small"] and not line["big"])
+    tail = []
     if len(lines) == 1:
-        head = [f"🏛 {member} {lines[0]['sentence']}"]
+        line = lines[0]
+        head = [f"🏛 {member} {line['small_sentence'] if line['small'] else line['sentence']}"]
+        items = []
+    elif not (large_big or small_big or large_rest):
+        head = [f"🏛 {member} disclosed {_plural(len(rows), 'trade')}, each {SMALL}"]
         items = []
     else:
         head = [f"🏛 {member} disclosed {_plural(len(rows), 'trade')}:"]
-        items = [line["line"] for line in lines]
+        items = ([line["line"] for line in large_big] + _small_lines(small_big)
+                 + [line["line"] for line in large_rest])
+        if smaller:
+            tail.append(f"+ {_plural(smaller, 'smaller trade')}, {SMALL} each")
     deadline = config.alerts.late_filing_days
     late_by = stats.filing_late_by_days(
         [stats.disclosure_delay_days(r["tx_date"], filing["filing_date"],
@@ -445,13 +495,54 @@ def _filing_post(conn, alert, config: Config, link: bool = True) -> str | None:
     if late_by is not None:
         head.insert(0, f"⏰ Filed {_plural(late_by, 'day')} past the {deadline}-day deadline")
     when = _when([r["tx_date"] for r in rows], filing["filing_date"], transcribed)
-    tail = [when] if when else []
+    tail += [when] if when else []
     if transcribed:
         tail.append("Read from a paper scan; amounts are on the "
                     + ("page." if link else "dashboard."))
     url = _link(config.dashboard_url, telegram.member_page_url(name, None, filing["bioguide_id"]),
                 _filing_fragment(filing["doc_id"]))
     return _fit(head, items, tail, url if link else None)
+
+
+def filing_is_minor(conn, alert, config: Config) -> bool:
+    """A congressional filing of small trades only (`SMALL_TRADE_MAX_CENTS`
+    each, summed per asset) and no big name: counted in the day's overview,
+    not a reply of its own."""
+    if alert["kind"] != stats.FILING_KIND and alert["kind"] not in _PER_TRADE_KINDS:
+        return False
+    view = _filing_view(conn, alert["filing_id"], config)
+    return view is not None and all(line["small"] and not line["big"] for line in view["lines"])
+
+
+def big_symbols(conn, alert, config: Config) -> list[tuple[str, bool]]:
+    """The big names (`big_names`) an alert is about, as the overview prints
+    them, each with whether it is more than small trades: a filing's in its
+    lines' order, a convergence's ticker, an insider filing's issuer."""
+    kind = alert["kind"]
+    if kind == stats.FILING_KIND or kind in _PER_TRADE_KINDS:
+        view = _filing_view(conn, alert["filing_id"], config)
+        out: list[tuple[str, bool]] = []
+        for line in (view["lines"] if view else []):
+            if line["big"] and line["symbol"] not in [s for s, _ in out]:
+                out.append((line["symbol"], not line["small"]))
+        return out
+    symbol = alert["ticker"]
+    if kind == stats.CLUSTER_KIND:
+        return [(symbol, True)] if big_names.is_big_name(symbol) else []
+    if kind == stats.INSIDER_CLUSTER_KIND and symbol:
+        if _CIK_RE.fullmatch(symbol):
+            if not big_names.is_big_name(cik=symbol):
+                return []
+            row = conn.execute("SELECT ticker, issuer_name FROM insider_filings WHERE issuer_cik = ? "
+                               "ORDER BY filing_date DESC LIMIT 1", (symbol,)).fetchone()
+            return [((row["ticker"] or issuer_label(row["issuer_name"]) or symbol) if row else symbol, True)]
+        return [(symbol, True)] if big_names.is_big_name(symbol) else []
+    if kind == stats.INSIDER_FILING_KIND and alert["insider_filing_id"] is not None:
+        row = conn.execute("SELECT ticker, issuer_cik, issuer_name FROM insider_filings WHERE id = ?",
+                           (alert["insider_filing_id"],)).fetchone()
+        if row is not None and big_names.is_big_name(row["ticker"], row["issuer_cik"]):
+            return [(row["ticker"] or issuer_label(row["issuer_name"]) or row["issuer_cik"], True)]
+    return []
 
 
 def _carries_filing(conn, alert) -> bool:
@@ -479,11 +570,12 @@ def _state_district(raw: str | None) -> tuple[str | None, str | None]:
 
 
 def _filing_lines(rows: list[dict], transcribed: bool, equity_types: set[str]) -> list[dict]:
-    """One entry per (action, asset), stocks first, then the largest floor:
-    `line` for a list (`↗ Bought $MU ×3 · $3,003–$45k`) and `sentence` for a
-    filing that is one such entry (`bought $3,003–$45k of $MU in 3 trades`).
-    A transcribed row never enters a sum (#1), so a scan's lines carry no
-    amount."""
+    """One entry per (action, asset), big names first, then stocks, then the
+    largest floor: `line` for a list (`↗ Bought $MU ×3 · $3,003–$45k`) and
+    `sentence` for a filing that is one such entry (`bought $3,003–$45k of
+    $MU in 3 trades`), `small_sentence` for one that is small (`sold $KO,
+    up to $50k`). A transcribed row never enters a sum (#1), so a scan's
+    lines carry no amount and no size."""
     groups: dict[tuple[str, str], list[dict]] = {}
     for r in rows:
         what = cashtag(r.get("ticker")) or _asset(r.get("asset_name"))
@@ -492,6 +584,7 @@ def _filing_lines(rows: list[dict], transcribed: bool, equity_types: set[str]) -
     for (action, what), group in groups.items():
         amount = None
         floor = 0
+        small = False
         if not transcribed:
             volume = stats.Volume()
             for r in group:
@@ -499,6 +592,8 @@ def _filing_lines(rows: list[dict], transcribed: bool, equity_types: set[str]) -
                            r.get("amount_exact_cents"))
             amount = volume_text(volume.min_cents, volume.max_cents, volume.open_ended)
             floor = volume.min_cents or 0
+            small = (amount is not None and not volume.open_ended and volume.max_cents is not None
+                     and volume.max_cents <= SMALL_TRADE_MAX_CENTS)
         n = len(group)
         line = f"{VERB.get(action, action)} {what}" + (f" ×{n}" if n > 1 else "") + (f" · {amount}" if amount else "")
         if amount:
@@ -508,8 +603,14 @@ def _filing_lines(rows: list[dict], transcribed: bool, equity_types: set[str]) -
             sentence = f"{VERB_IN_TEXT.get(action, action)} {what}"
         sentence += f" in {n} trades" if n > 1 else ""
         sentence += " (partial sale)" if amount and action == "sale_partial" else ""
+        small_sentence = (f"{VERB_IN_TEXT.get(action, action)} {what}"
+                          + (f" in {n} trades, {SMALL} in all" if n > 1 else f", {SMALL}"))
         equity = any(_is_equity(r, equity_types) for r in group)
-        out.append({"line": line, "sentence": sentence, "key": (not equity, -floor)})
+        symbol = group[0].get("ticker")
+        big = equity and big_names.is_big_name(symbol)
+        out.append({"line": line, "sentence": sentence, "small_sentence": small_sentence,
+                    "small": small, "big": big, "action": action, "what": what, "n": n,
+                    "symbol": symbol, "key": (not big, not equity, -floor)})
     return sorted(out, key=lambda e: e["key"])
 
 
@@ -839,6 +940,7 @@ class Thread:
     replies: list[tuple]                     # (alert, text): the ones in the thread
     unposted: list = field(default_factory=list)   # alerts the feed does not carry
     head: str | None = None
+    big: list[str] = field(default_factory=list)   # the day's big names, thread order
 
 
 def eastern_day(t: datetime) -> date:
@@ -861,10 +963,11 @@ def _day_alerts(conn: sqlite3.Connection, day: date) -> list:
             ORDER BY fired_at, id""", (*POSTED_KINDS, since, until)).fetchall()
 
 
-def _priority(alert) -> tuple:
+def _priority(alert, big: bool = False) -> tuple:
     """The order of a thread: Congress before Form 4, a convergence before
-    a single filing, an insider purchase (the scarcer signal) before a sale,
-    the largest insider filing first, otherwise the oldest first."""
+    a single filing, within each a big name first; among insider filings
+    then a purchase (the scarcer signal) before a sale and the largest
+    first; otherwise the oldest first."""
     kind = alert["kind"]
     if kind == stats.CLUSTER_KIND:
         tier = 0
@@ -873,18 +976,23 @@ def _priority(alert) -> tuple:
     elif kind == stats.INSIDER_CLUSTER_KIND:
         tier = 2
     else:
-        tier = 3 if alert["direction"] == "buy" else 4
+        tier = 3
+    # Among insider filings a big name first, then purchases before sales.
+    sale = kind == stats.INSIDER_FILING_KIND and alert["direction"] != "buy"
     size = -(alert["volume_min_cents"] or 0) if kind == stats.INSIDER_FILING_KIND else 0
-    return (tier, size, alert["fired_at"], alert["id"])
+    return (tier, not big, sale, size, alert["fired_at"], alert["id"])
 
 
 def build_thread(conn: sqlite3.Connection, config: Config, day: date) -> Thread:
-    """The day's thread: what the feed carries, in priority order, cut to the
-    caps (`x.max_insider_filings_per_day`, `x.max_replies`), and the overview
-    of all of it. Deterministic for a day that is over, so a later run that
+    """The day's thread: what the feed carries, in priority order (big names
+    first within each kind), cut to the caps (`x.max_insider_filings_per_day`,
+    `x.max_replies`) less the minor filings (`filing_is_minor`), and the
+    overview of all of it. Deterministic for a day that is over, so a later run that
     retries a failed reply picks the same thread."""
     items, unposted = [], []
-    for alert in sorted(_day_alerts(conn, day), key=_priority):
+    alerts = _day_alerts(conn, day)
+    bigs = {a["id"]: big_symbols(conn, a, config) for a in alerts}
+    for alert in sorted(alerts, key=lambda a: _priority(a, bool(bigs[a["id"]]))):
         text = compose(conn, alert, config, link=False)
         if text is None:
             unposted.append(alert)
@@ -892,6 +1000,8 @@ def build_thread(conn: sqlite3.Connection, config: Config, day: date) -> Thread:
             items.append((alert, text))
     replies, insiders = [], 0
     for alert, text in items:
+        if filing_is_minor(conn, alert, config):
+            continue  # small trades in small names: in the overview's count only
         if alert["kind"] == stats.INSIDER_FILING_KIND:
             if insiders >= config.x.max_insider_filings_per_day:
                 continue
@@ -900,6 +1010,11 @@ def build_thread(conn: sqlite3.Connection, config: Config, day: date) -> Thread:
             continue
         replies.append((alert, text))
     thread = Thread(day, items, replies, unposted)
+    # The day's big names: the ones in convergences, insider filings and
+    # trades over $50k first, those only in small trades after them.
+    for want_large in (True, False):
+        for alert, _ in items:
+            thread.big += [s for s, large in bigs[alert["id"]] if large == want_large and s not in thread.big]
     thread.head = compose_overview(conn, config, thread) if items else None
     return thread
 
@@ -1021,7 +1136,8 @@ def _insider_lines(conn, items: list[tuple], replies: list[tuple]) -> list[str]:
 
 
 def compose_overview(conn: sqlite3.Connection, config: Config, thread: Thread) -> str | None:
-    """The day's first post: what the day held, then a pointer to the thread
+    """The day's first post: what the day held, the day's big names
+    (S&P 500 companies) right under its title, then a pointer to the thread
     and a link to the alert log. Counts and names only, plus the largest
     insider value as computed: a sum of congressional brackets belongs to
     the replies, which say what it is made of. When it does not fit X's 280,
@@ -1038,8 +1154,13 @@ def compose_overview(conn: sqlite3.Connection, config: Config, thread: Thread) -
                else "Highlights in the thread 🧵")
     url = _link(base, "/alerts")
 
+    big = (f"⭐ Big names: {_names([cashtag(s) or s for s in thread.big], 60)}"
+           if thread.big else None)
+
     def build(largest: bool, names: bool, n_clusters: int) -> str:
         lines = [f"🐱 {d:%a} {d:%b} {d.day} at a glance"]
+        if big:
+            lines.append(big)
         if congress:
             lines.append(congress if names else congress.split(":")[0])
         lines.extend(clusters[:n_clusters])
