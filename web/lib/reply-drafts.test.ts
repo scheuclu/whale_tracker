@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { extractTargets, INSIDER_MIN_FILING_USD, REPLY_UTM, replyDrafts, replyIntent, X_LIMIT, xLength } from "./reply-drafts.ts";
+import { extractTargets, INSIDER_MIN_FILING_USD, REPLY_UTM, replyDrafts, replyIntent, shouting, X_LIMIT, xLength } from "./reply-drafts.ts";
 
 /** What no reply may say (CLAUDE.md: a stock's move is never a profit; never accuse). */
 const FORBIDDEN = /\b(profit|profits|returns?|returned|alpha|beat the market|insider trading|corrupt|illegal|crime)\b/i;
@@ -23,6 +23,17 @@ test("a pasted post is read for cashtags, tickers in capitals, surnames and its 
   assert.deepEqual(extractTargets("pelosi").lastNames, ["Pelosi"]);
   assert.deepEqual(extractTargets("P000197").bioguides, ["P000197"]);
   assert.equal(extractTargets("no link here").postId, null);
+});
+
+test("a headline in capitals names stocks only by cashtag", () => {
+  // @DeItaone, 2026-12-17: ON and BILL are stocks members traded, but not here.
+  const wire = "US SENATE TO VOTE NO LATER THAN FRIDAY ON VETO OVERRIDE OF EPSTEIN FILES BILL-REPUBLICAN SENATOR BARRASSO";
+  assert.ok(shouting(wire));
+  assert.deepEqual(extractTargets(wire).tickers, []);
+  assert.deepEqual(extractTargets("$NVDA - NVIDIA PROPOSES NEW REVENUE-SHARING TERMS TO CLOUD PROVIDERS: BLOOMBERG").tickers, ["NVDA"]);
+  assert.ok(!shouting("BREAKING: Pelosi bought NVDA and MSFT again, per her latest filing"), "a few capitals are not shouting");
+  assert.deepEqual(extractTargets("BREAKING: Pelosi bought NVDA and MSFT again, per her latest filing").tickers, ["NVDA", "MSFT"]);
+  assert.deepEqual(extractTargets("NVDA").tickers, ["NVDA"], "one word is not a headline");
 });
 
 test("the compose link carries the draft, and replies only when a post was linked", () => {
