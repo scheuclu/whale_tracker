@@ -24,6 +24,7 @@ import {
   readScoutView,
   removeAccount,
   setDismissed,
+  telegramMessages,
   touchAccounts,
   trackedQueries,
   updateAccounts,
@@ -249,13 +250,50 @@ test("a written reply passes only with the data's figures, one of its links and 
   assert.match(checkReply("9 members", "https://www.fatcatwatch.com/elsewhere", FACTS) ?? "", /not one of the data drafts/);
 });
 
-test("a run is due 40 hours after the last one; a cost is an estimate from the run's reads", () => {
+test("a run is due 12 hours after the last one (daily); a cost is an estimate from the run's reads", () => {
   assert.equal(due(null, NOW), true);
-  assert.equal(due(hoursAgo(39), NOW), false);
-  assert.equal(due(hoursAgo(41), NOW), true);
+  assert.equal(due(hoursAgo(11), NOW), false);
+  assert.equal(due(hoursAgo(19), NOW), true, "a schedule GitHub ran late does not cost the next day's");
   assert.equal(due("garbage", NOW), true);
   assert.equal(estimateCost(100, 40, null), 0.9);
   assert.equal(estimateCost(100, 40, { input: 30_000, output: 5_000 }), 0.94);
+});
+
+function scoutRun(extra: Partial<ScoutRun> = {}): ScoutRun {
+  return {
+    v: 1, at: "2026-12-19T13:41:00.000Z", model: "m", postsRead: 38, usersRead: 29, modelTokens: null, estCostUsd: 0.48,
+    queries: [], candidates: 20, suggestions: [], accountsAdded: [], notes: [], ...extra,
+  };
+}
+
+test("each run's drafts go to Telegram ready to post: the post, why, the reply to copy and its compose link", () => {
+  const reply = "10 members of Congress traded $NVDA in the last 90 days: 11 buys, 11 sells, $64k–$435k disclosed.\nhttps://www.fatcatwatch.com/tickers/NVDA?utm_source=x_reply";
+  const intent = `https://x.com/intent/post?text=${encodeURIComponent(reply)}&in_reply_to=2133583207375229166`;
+  const suggestion = {
+    postId: "2133583207375229166", postUrl: "https://x.com/SRuhle/status/2133583207375229166", postText: "Today is about one thing: <Lutnick> & $NVDA chips",
+    postedAt: "2026-12-17T15:20:51.000Z", author: { username: "SRuhle", name: "Stephanie Ruhle", followers: 782_980 },
+    metrics: { likes: 1332, reposts: 100, replies: 50, impressions: null }, found: ["NVDA"], why: "A hearing about $NVDA & chips.",
+    reply: { kind: "ticker", subject: "NVDA", text: reply, url: "https://www.fatcatwatch.com/tickers/NVDA?utm_source=x_reply", length: 140, intent, by: "model" as const },
+    note: null, alternatives: [], dismissed: false,
+  };
+  const [msg, ...rest] = telegramMessages(scoutRun({ suggestions: [suggestion] }), "https://www.fatcatwatch.com/admin#reply-scout");
+  assert.equal(rest.length, 0);
+  assert.match(msg, /^🗨 <b>Reply scout, Dec 19<\/b>: 1 post to reply to by hand \(read 38\)/);
+  assert.ok(msg.includes("<b>1. @SRuhle</b> (783k followers, 1k likes)"));
+  assert.ok(msg.includes("<i>Today is about one thing: &lt;Lutnick&gt; &amp; $NVDA chips</i>"), "strangers' text is escaped");
+  assert.ok(msg.includes(`<pre>${reply}</pre>`));
+  assert.ok(msg.includes(`<a href="${intent.replace(/&/g, "&amp;")}">Reply on X</a>`), "the compose link replies to the post");
+
+  const many = telegramMessages(scoutRun({ suggestions: Array.from({ length: 12 }, () => suggestion) }), "https://x/admin");
+  assert.ok(many.length > 1 && many.every((m) => m.length <= 4096));
+  assert.equal(many.join("").split("Reply on X").length - 1, 12, "no suggestion is cut in two");
+});
+
+test("a quiet run and a refused one say so in Telegram, so neither reads as a broken scout", () => {
+  assert.deepEqual(telegramMessages(scoutRun(), "https://x/admin"), ["🗨 <b>Reply scout, Dec 19</b>: read 38 posts, none worth a reply today."]);
+  const [refused] = telegramMessages(scoutRun({ postsRead: 0, notes: ["Search “accounts 1” failed: HTTP 402"] }), "https://x/admin");
+  assert.match(refused, /^⚠️ <b>Reply scout, Dec 19<\/b>: X refused the search/);
+  assert.match(refused, /HTTP 402/);
 });
 
 test("the store: runs are pruned past the keep, a suggestion is dismissed and restored, the list is edited under its ETag", async () => {
@@ -374,7 +412,7 @@ test("a run reads within its budget, writes with the model, falls back to the da
   assert.equal(listed.accounts.find((a) => a.username === "example_mid")!.followers, 40_000, "a listed account is refreshed");
   assert.ok(lines.every((l) => !/example_|Pelosi/.test(l)), "the log has counts, not handles or posts");
 
-  // Not due again for 40 hours; forced, it does not suggest the same posts twice.
+  // Not due again for 12 hours; forced, it does not suggest the same posts twice.
   assert.match((await runScout({ backend, search, model: fakeModel, modelName: "m", now: NOW, log: () => {} })).skipped ?? "", /last run/);
   asked.length = 0;
   const again = await runScout({ backend, search, model: fakeModel, modelName: "m", now: new Date(NOW.getTime() + 60_000), log: () => {}, force: true });
