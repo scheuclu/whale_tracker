@@ -169,6 +169,21 @@ export function sinceClause(days?: number): string {
     : "";
 }
 
+/** An inclusive range of filing dates, YYYY-MM-DD: what became public when
+ *  (the weekly recap's week, the year report's year). */
+export type FiledRange = { from: string; to: string };
+
+/**
+ * The filing-date bound a whole-dataset query takes when it is asked for one
+ * period: the same rows, cut by `f.filing_date` as the weekly recap cuts
+ * them, with its parameters. No range, no clause: the query is unchanged.
+ */
+function filedClause(filed?: FiledRange): { sql: string; params: string[] } {
+  return filed
+    ? { sql: "AND f.filing_date >= ? AND f.filing_date <= ?", params: [filed.from, filed.to] }
+    : { sql: "", params: [] };
+}
+
 /**
  * Rows read by transcribing a scanned paper filing (`filings.parse_method`
  * is 'vision'). They count as trades and toward member and ticker lists, but
@@ -676,9 +691,12 @@ export type PoliticianTotals = {
 /**
  * Headline figures across every member, not just the page's top rows —
  * summing a truncated list would understate the totals it claims to report.
+ * `filed` narrows them to filings dated inside an inclusive range (the year
+ * report).
  */
-export async function getPoliticianTotals(): Promise<PoliticianTotals> {
+export async function getPoliticianTotals(filed?: FiledRange): Promise<PoliticianTotals> {
   const db = await getDb();
+  const range = filedClause(filed);
   return db
     .prepare(
       `WITH per_member AS (
@@ -689,17 +707,17 @@ export async function getPoliticianTotals(): Promise<PoliticianTotals> {
          FROM transactions t
          JOIN filings f ON f.id = t.filing_id
          LEFT JOIN politicians p ON p.id = t.politician_id
-         WHERE f.status IN ${COUNTED}
+         WHERE f.status IN ${COUNTED} ${range.sql}
          GROUP BY member_name
        )
        SELECT COUNT(*) AS members,
               COALESCE(SUM(volume_mid),0) AS volume_mid,
               COALESCE(SUM(late_count),0) AS late_trades,
-              SUM(CASE WHEN late_count > 0 THEN 1 ELSE 0 END) AS members_late,
+              COALESCE(SUM(CASE WHEN late_count > 0 THEN 1 ELSE 0 END),0) AS members_late,
               COALESCE(SUM(transcribed),0) AS transcribed
        FROM per_member`
     )
-    .get() as PoliticianTotals;
+    .get(...range.params) as PoliticianTotals;
 }
 
 export type PoliticianDetail = PoliticianRow & {
@@ -1110,8 +1128,9 @@ export type LateMemberRow = {
  * of `late_count` over every row is exactly the tiles' `late_trades` and the
  * row count their `members_late`: the ranking and the tiles are one measure.
  */
-export async function getLateMembers(limit = 60): Promise<LateMemberRow[]> {
+export async function getLateMembers(limit = 60, filed?: FiledRange): Promise<LateMemberRow[]> {
   const db = await getDb();
+  const range = filedClause(filed);
   return db
     .prepare(
       `SELECT COALESCE(p.full_name, f.filer_name) AS member_name,
@@ -1127,13 +1146,13 @@ export async function getLateMembers(limit = 60): Promise<LateMemberRow[]> {
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        LEFT JOIN politicians p ON p.id = t.politician_id
-       WHERE f.status IN ${COUNTED}
+       WHERE f.status IN ${COUNTED} ${range.sql}
        GROUP BY member_name
        HAVING late_count > 0
        ORDER BY late_count DESC, worst_delay DESC, member_name
        LIMIT ?`
     )
-    .all(limit) as LateMemberRow[];
+    .all(...range.params, limit) as LateMemberRow[];
 }
 
 export type LateMonthRow = {
@@ -1155,8 +1174,9 @@ export type LateMonthRow = {
  * recent months as cleaner than they are. A month's filings are complete
  * once the month is over. Sums to the same `late_trades` as the tiles.
  */
-export async function getLateMonthly(): Promise<LateMonthRow[]> {
+export async function getLateMonthly(filed?: FiledRange): Promise<LateMonthRow[]> {
   const db = await getDb();
+  const range = filedClause(filed);
   return db
     .prepare(
       `SELECT substr(f.filing_date, 1, 7) AS month,
@@ -1170,11 +1190,11 @@ export async function getLateMonthly(): Promise<LateMonthRow[]> {
        FROM transactions t
        JOIN filings f ON f.id = t.filing_id
        LEFT JOIN politicians p ON p.id = t.politician_id
-       WHERE f.status IN ${COUNTED} AND f.filing_date IS NOT NULL
+       WHERE f.status IN ${COUNTED} AND f.filing_date IS NOT NULL ${range.sql}
        GROUP BY month
        ORDER BY month`
     )
-    .all() as LateMonthRow[];
+    .all(...range.params) as LateMonthRow[];
 }
 
 export type LateTotals = {
@@ -1201,9 +1221,11 @@ export type LateTotals = {
   transcribed_only_members: number;
 };
 
-/** Headline figures for the late view, over the whole dataset. */
-export async function getLateTotals(): Promise<LateTotals> {
+/** Headline figures for the late view, over the whole dataset, or over the
+ *  filings dated inside `filed` (the year report). */
+export async function getLateTotals(filed?: FiledRange): Promise<LateTotals> {
   const db = await getDb();
+  const range = filedClause(filed);
   return db
     .prepare(
       `WITH per_filing AS (
@@ -1215,7 +1237,7 @@ export async function getLateTotals(): Promise<LateTotals> {
                 MAX(${DISCLOSURE_DELAY}) AS worst
          FROM transactions t
          JOIN filings f ON f.id = t.filing_id
-         WHERE f.status IN ${COUNTED}
+         WHERE f.status IN ${COUNTED} ${range.sql}
          GROUP BY f.id
        ),
        per_member AS (
@@ -1225,7 +1247,7 @@ export async function getLateTotals(): Promise<LateTotals> {
          FROM transactions t
          JOIN filings f ON f.id = t.filing_id
          LEFT JOIN politicians p ON p.id = t.politician_id
-         WHERE f.status IN ${COUNTED}
+         WHERE f.status IN ${COUNTED} ${range.sql}
          GROUP BY COALESCE(p.full_name, f.filer_name)
        )
        SELECT COALESCE(SUM(trades), 0) AS trades,
@@ -1241,7 +1263,7 @@ export async function getLateTotals(): Promise<LateTotals> {
               (SELECT COUNT(*) FROM per_member WHERE transcribed = trades) AS transcribed_only_members
        FROM per_filing`
     )
-    .get() as LateTotals;
+    .get(...range.params, ...range.params) as LateTotals;
 }
 
 export type LateTradeRow = TransactionRow & {

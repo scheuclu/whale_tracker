@@ -47,6 +47,7 @@ const ABOUT = [
   { href: "/pipeline", label: "Pipeline", note: "sources, coverage, run status" },
   { href: "/scans", label: "Scanned filings", note: "paper filings, page by page" },
   { href: "/alerts", label: "Alert log", note: "every cluster alert sent" },
+  { href: "/reports/2026", label: "2026 in review", note: "the year in figures, citable" },
   { href: "/methodology#machines", label: "API and data", note: "JSON, Markdown, CSV" },
 ];
 

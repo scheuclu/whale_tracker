@@ -44,6 +44,7 @@ export const PAGES: PageCase[] = [
   { path: "/alerts" },
   { path: "/weekly" },
   { path: "/weekly/2026-W48" },
+  { path: "/reports/2026" },
   { path: "/pipeline" },
   { path: "/scans" },
   { path: "/scans/9116378", noindex: true },
