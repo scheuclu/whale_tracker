@@ -787,9 +787,12 @@ parser stays faithful to the PDF and the UI flags the row rather than
   `web/lib/reply-scout*.ts`, `web/scripts/reply-scout.ts`; asked for on
   2026-12-12: "run in CI, explore interesting posts, present possible
   replies in the admin window, every other day, and permanently store
-  interesting accounts to check again"). Scheduled daily, it runs only 40
-  hours after the last stored run (`MIN_HOURS_BETWEEN_RUNS`), so a dropped
-  schedule shifts it a day; dispatch with `force` to run now. A run whose
+  interesting accounts to check again"; **daily, with the drafts in
+  Telegram** since 2026-12-19: "I want the reply drafts on a daily basis to
+  Telegram"). Scheduled daily, it runs only 12 hours after the last stored
+  run (`MIN_HOURS_BETWEEN_RUNS`: a forced run and the scheduled one stay
+  apart, a schedule GitHub runs late does not cost the next day's);
+  dispatch with `force` to run now. A run whose
   searches failed before it read anything (`readNothing`: 402 credits
   spent, a bad key) is stored, so /admin says why, but is not the last
   run: neither the wait nor the next search window starts from it (on
@@ -816,7 +819,7 @@ parser stays faithful to the PDF and the UI flags the row rather than
   MAX_TOKENS on 2026-12-17), JSON in a response schema, `QUOTING_RULES` embedded, strangers'
   text fenced as data) picks at most six posts, writes each reply and says
   which authors to keep checking. It uses the pipeline's `GEMINI_API_KEY`
-  (already a repository secret; one call every other day outside the poll
+  (already a repository secret; one call a day outside the poll
   job cannot eat the scans' rate limit, the reason the chat has its own
   key). The prompt also says the facts are what the site recorded, not
   everything that happened: never "correct" a poster from their absence.
@@ -845,14 +848,21 @@ parser stays faithful to the PDF and the UI flags the row rather than
   repository: it is public, and so is the CI log, which prints counts only
   (never a handle or a post; X's error detail can quote the query, so only
   its status and title are kept). Cost per run: X bills $0.005 a post and
-  $0.01 an author returned (once per UTC day), so ~$0.30–0.40 for 40 posts
+  $0.01 an author returned (once per UTC day), so ~$0.50 for 40 posts
   (authors cost more than posts), plus a few cents of Gemini; the run
   stores its estimate. Insider drafts say they count Form 4 filings of
   `INSIDER_MIN_FILING_USD` ($50k, `insiders.min_trade_usd`, a test reads
   config.yaml) or more, so no draft reads as if smaller trades did not
   happen. Member matching in `replyDrafts` needs the full name or a title
-  for a surname in `AMBIGUOUS_SURNAMES` ("Scott Bessent" is no member). A Telegram note goes to the
-  operator's chat when a run has suggestions. e2e shows a seeded run
+  for a surname in `AMBIGUOUS_SURNAMES` ("Scott Bessent" is no member).
+  **Each run's drafts go to the operator's Telegram chat**
+  (`telegramMessages`, HTML): per suggestion the author, followers and
+  likes, the post's link and first lines (escaped: a stranger's text), why,
+  the reply in a `<pre>` block to copy and X's compose link
+  (`intent/post` with `in_reply_to`), split between suggestions under
+  4,096 characters. A run with none says so, and one X refused (spent
+  credits) says that, so a quiet day never reads as a broken scout. The CI
+  log still gets counts only. e2e shows a seeded run
   (`WHALE_TEST_FAKE_SCOUT=1` with the memory store, never on Vercel). It
   posts nothing, ever: that stays the operator's click.
 - Bounded: one thread a day, a day older than `THREAD_MAX_AGE_DAYS` is

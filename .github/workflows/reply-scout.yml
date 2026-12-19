@@ -1,32 +1,35 @@
 name: reply-scout
 
-# Reply suggestions for the X account (web/lib/reply-scout.ts), every other
-# day: read recent X posts about congressional and insider trading (the
+# Reply suggestions for the X account (web/lib/reply-scout.ts), daily: read
+# recent X posts about congressional and insider trading (the
 # accounts on the scout's list first, then topic searches), ground each in
 # the site's own figures, and let Gemini pick the few a reply would add
 # something to and write it. The suggestions and the list live in the
-# private Blob store and show on /admin; the operator posts by hand. Nothing
+# private Blob store and show on /admin, and each run's drafts go to the
+# operator's Telegram chat (HTML, the reply to copy and X's compose link); the
+# operator posts by hand. Nothing
 # here posts to X: its API refuses replies to posts that did not mention the
 # account, and its rules forbid automated keyword replies.
 #
-# Scheduled daily, but the script does nothing until 40 hours have passed
-# since the last stored run: every other day, and a dropped or late schedule
-# (GitHub drops many) only shifts the next run by a day. Dispatch with
-# `force` to run now.
+# Scheduled daily (every other day until 2026-12-19). The script does
+# nothing within 12 hours of the last stored run, which keeps a forced run
+# and the scheduled one apart; a run X refused (spent credits) does not
+# count. Dispatch with `force` to run now.
 #
 # Cost per run, bounded by --max-posts (40 since 2026-12-17, when the
 # operator began posting by hand and the credits went to reading): X bills
 # $0.005 a post and $0.01 an author returned (each once per UTC day), so 40
-# posts is about $0.30–0.40, plus one Gemini Flash call (a few cents). Only
+# posts is about $0.50 (measured 2026-12-17: 38 posts, 29 authors), plus
+# one Gemini Flash call (a few cents): about $15 a month daily. Only
 # posts by accounts with 10,000+ followers, or listed by hand, are
 # suggested. The repository is public and so is this log: the script prints
 # counts only.
 #
 # Secrets: X_API_KEY / X_API_SECRET (already there for the posts),
-# GEMINI_API_KEY (the pipeline's, already there; one call every other day,
-# outside the poll job), BLOB_READ_WRITE_TOKEN (the Vercel Blob store's
-# read-write token, the one to add), TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
-# (a note when a run has suggestions).
+# GEMINI_API_KEY (the pipeline's, already there; one call a day, outside the
+# poll job), BLOB_READ_WRITE_TOKEN (the Vercel Blob store's read-write token,
+# the one to add), TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID (each run's drafts,
+# or a line saying there were none or that X refused).
 
 on:
   schedule:
@@ -34,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Run even if the last run was under 40 hours ago"
+        description: "Run even if the last run was under 12 hours ago"
         type: boolean
         default: false
       dry_run:

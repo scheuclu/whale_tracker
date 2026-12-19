@@ -5,7 +5,7 @@
  *   cd web && node --experimental-strip-types --import ./lib/resolve-ts.mjs scripts/reply-scout.ts [flags]
  *
  *   --dry-run       read and write nothing to the store; print the run
- *   --force         run even if the last run was under 40 hours ago
+ *   --force         run even if the last run was under 12 hours ago
  *   --verbose       print the suggestions in full (never in CI: its log is public)
  *   --max-posts N   posts read at most (default 40; X bills each)
  *   --min-likes N   the topic searches' min_likes (default 25)
@@ -16,12 +16,12 @@
  * GEMINI_API_KEY (the pipeline's key; optional: without it the data drafts only),
  * BLOB_READ_WRITE_TOKEN (the store; optional only with --dry-run),
  * NEXT_PUBLIC_SITE_URL (the links in the replies), TELEGRAM_BOT_TOKEN /
- * TELEGRAM_CHAT_ID (optional: tells the operator a run has suggestions).
+ * TELEGRAM_CHAT_ID (optional: each run's drafts go to the operator's chat).
  * Prints counts only unless --verbose.
  */
 
 import { readFileSync } from "node:fs";
-import type { ScoutQuery } from "../lib/reply-scout";
+import { telegramMessages, type ScoutQuery } from "../lib/reply-scout";
 import { geminiScoutModel, SCOUT_MODEL } from "../lib/reply-scout-model";
 import { DEFAULT_MAX_POSTS, DEFAULT_MIN_LIKES, runScout, SearchStop, type SearchFn } from "../lib/reply-scout-run";
 import { siteUrl } from "../lib/site";
@@ -119,16 +119,17 @@ function xSearch(token: string): SearchFn {
   };
 }
 
-async function telegram(text: string): Promise<void> {
+async function telegram(text: string): Promise<boolean> {
   const token = env("TELEGRAM_BOT_TOKEN");
   const chat = env("TELEGRAM_CHAT_ID");
-  if (!token || !chat) return;
+  if (!token || !chat) return false;
   const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
+    body: JSON.stringify({ chat_id: chat, text, parse_mode: "HTML", disable_web_page_preview: true }),
   });
-  if (!res.ok) console.log(`::warning::Telegram did not take the notice (HTTP ${res.status}).`);
+  if (!res.ok) console.log(`::warning::Telegram did not take a message (HTTP ${res.status}).`);
+  return res.ok;
 }
 
 async function main() {
@@ -186,10 +187,15 @@ async function main() {
     }
     if (run.accountsAdded.length) log(`\naccounts ${f.dryRun ? "it would add" : "added"}: ${run.accountsAdded.join(", ")}`);
   }
-  if (!f.dryRun && run.suggestions.length) {
-    await telegram(
-      `Reply scout: ${run.suggestions.length} ${run.suggestions.length === 1 ? "reply" : "replies"} to review (you post them yourself).\n${siteUrl()}/admin#reply-scout`
-    ).catch(() => console.log("::warning::Telegram did not take the notice."));
+  if (!f.dryRun) {
+    // The day's drafts in the operator's chat, every run (an empty or refused
+    // run says so). Only counts go to this log: it is public.
+    const messages = telegramMessages(run, `${siteUrl()}/admin#reply-scout`);
+    let sent = 0;
+    for (const message of messages) {
+      if (await telegram(message).catch(() => false)) sent++;
+    }
+    log(`telegram: ${sent} of ${messages.length} messages sent`);
   }
 }
 

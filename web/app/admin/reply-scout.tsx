@@ -217,7 +217,7 @@ export function ReplyScout({ view }: { view: ScoutView }) {
     <div className="space-y-5" data-reply-scout>
       {!run ? (
         <p className="text-[14px] text-muted-foreground">
-          The scout has not run yet. It runs every other day in CI (the <code>reply-scout</code> workflow); start it by
+          The scout has not run yet. It runs daily in CI (the <code>reply-scout</code> workflow); start it by
           hand from GitHub Actions.
         </p>
       ) : (

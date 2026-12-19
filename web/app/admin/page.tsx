@@ -147,7 +147,7 @@ export default async function AdminPage() {
       </PageHeader>
 
       <section aria-labelledby="reply-scout-title" id="reply-scout" className="scroll-mt-24">
-        <SectionTitle right={<span>found every other day · you post them yourself</span>}>
+        <SectionTitle right={<span>found daily, also in Telegram · you post them yourself</span>}>
           <span id="reply-scout-title">Reply suggestions for X</span>
         </SectionTitle>
         {scout ? <ReplyScout view={scout} /> : <Quiet>The reply scout&rsquo;s store could not be read.</Quiet>}
