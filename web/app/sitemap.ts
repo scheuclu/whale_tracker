@@ -7,6 +7,7 @@ import { todayIso } from "@/lib/feed";
 import { weekState } from "@/lib/iso-week";
 import { getWeeklyArchive } from "@/lib/weekly-queries";
 import { weekPath } from "@/lib/weekly";
+import { REPORT_YEARS, reportPath } from "@/lib/report";
 
 /**
  * Every indexable page: home, the section pages, every member and every
@@ -60,6 +61,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     section("/methodology", 0.6),
     section("/alerts", 0.5),
     section("/weekly", 0.7),
+    // The year reports: made to be cited, so ranked with the section pages.
+    ...REPORT_YEARS.map((y) => section(reportPath(y), 0.8)),
     section("/pipeline", 0.4),
     section("/scans", 0.3),
     // Dated by their own last change, not the data (lib/legal.ts).

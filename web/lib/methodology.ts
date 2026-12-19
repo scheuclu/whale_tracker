@@ -604,6 +604,7 @@ export function llmsTxt(origin: string): string {
   out.push(
     `- [Dashboard](${abs(origin, "/")}): the human-facing feed`,
     `- [Weekly recap](${abs(origin, "/weekly")}): one permanent page per ISO week (\`/weekly/2026-W49\`), counted by filing date, each opening with a quotable summary in counts and disclosed ranges`,
+    `- [2026 in congressional stock trading](${abs(origin, "/reports/2026")}): the year report, counted by filing date; each finding has a permanent anchor and a citation line carrying the date of the data`,
     `- [Pipeline status](${abs(origin, "/pipeline")}): coverage, unreadable filings and recent runs`,
     `- [API catalog](${abs(origin, "/.well-known/api-catalog")}): RFC 9727 linkset pointing at the API description`,
     ""

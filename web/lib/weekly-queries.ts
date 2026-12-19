@@ -13,6 +13,7 @@ import {
   VOL_MIN,
   getTransactions,
   hasTable,
+  type FiledRange,
   type TransactionRow,
 } from "./queries";
 import { formatWeek, isoWeekOf, shiftWeek, weekRange, compareWeeks, type IsoWeek } from "./iso-week";
@@ -37,7 +38,7 @@ import { formatWeek, isoWeekOf, shiftWeek, weekRange, compareWeeks, type IsoWeek
  * returned apart and never added together.
  */
 
-export type FiledRange = { from: string; to: string };
+export type { FiledRange } from "./queries";
 
 /** The week's congressional rows: counted filings dated inside the range. */
 const IN_WEEK = `f.status IN ${COUNTED} AND f.filing_date >= ? AND f.filing_date <= ?`;

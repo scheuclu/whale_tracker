@@ -120,13 +120,17 @@ export function WeekNav({
 
 /* ---------------------------------------------------------------- tickers */
 
-/** The week's most bought or most sold tickers: members, trades, the disclosed range. */
-export function TickerList({ rows, direction }: { rows: WeekTicker[]; direction: "buy" | "sell" }) {
+/**
+ * The week's most bought or most sold tickers: members, trades, the
+ * disclosed range. `period` names the span in the empty state ("this
+ * week"; the year report passes "this year").
+ */
+export function TickerList({ rows, direction, period = "this week" }: { rows: WeekTicker[]; direction: "buy" | "sell"; period?: string }) {
   if (!rows.length) {
     return (
       <GroupedList>
         <li className={ROW}>
-          <Quiet>{direction === "buy" ? "Nothing with a ticker was bought this week." : "Nothing with a ticker was sold this week."}</Quiet>
+          <Quiet>{direction === "buy" ? `Nothing with a ticker was bought ${period}.` : `Nothing with a ticker was sold ${period}.`}</Quiet>
         </li>
       </GroupedList>
     );
