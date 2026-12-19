@@ -35,10 +35,15 @@ import type { SubscriptionBlobBackend } from "./subscription-store";
 export const SCOUT_PREFIX = "reply-scout/";
 export const ACCOUNTS_PATH = `${SCOUT_PREFIX}accounts.json`;
 export const RUNS_PREFIX = `${SCOUT_PREFIX}runs/`;
-/** About three weeks of runs at one every other day. */
+/** About ten days of runs at one a day. */
 export const KEEP_RUNS = 10;
-/** The workflow is scheduled daily; a run less than this after the last one does nothing ("every other day", robust to a dropped schedule). */
-export const MIN_HOURS_BETWEEN_RUNS = 40;
+/**
+ * The workflow is scheduled daily (every day since 2026-12-19, every other
+ * day before). A run less than this after the last one does nothing: it
+ * keeps a forced run and the scheduled one apart, and a schedule GitHub
+ * runs hours late (18:21 instead of 13:40) does not cost the next day's.
+ */
+export const MIN_HOURS_BETWEEN_RUNS = 12;
 /** Posts older than this are past replying to. Also how far back a run reads at most. */
 export const MAX_POST_AGE_HOURS = 48;
 /** The scout's account list stops growing here (each account costs reads on every run). */
@@ -595,6 +600,69 @@ export function pickCandidates(
 
 export function postUrl(username: string, id: string): string {
   return `https://x.com/${username}/status/${id}`;
+}
+
+/* ----------------------------------------------------- the daily Telegram */
+
+/** Telegram's limit is 4,096 characters a message; a little room under it. */
+const TELEGRAM_MESSAGE_LIMIT = 4000;
+
+function html(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function compact(n: number): string {
+  return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : String(n);
+}
+
+/**
+ * A run's suggestions as the operator's Telegram messages (HTML), ready to
+ * post by hand: each post with its author, a few lines of it and why, the
+ * reply in a block to copy, and X's compose link that opens the reply. A run
+ * that read nothing because X refused says so (spent credits are otherwise
+ * silent), and one that found nothing worth a reply says that, so a quiet
+ * day is not mistaken for a broken scout. Split between suggestions under
+ * Telegram's limit.
+ */
+export function telegramMessages(run: ScoutRun, adminUrl: string): string[] {
+  const day = new Date(run.at).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  const refused = run.postsRead === 0 ? run.notes.find((n) => /^Search “.*” failed:/.test(n)) : undefined;
+  if (refused) {
+    return [`⚠️ <b>Reply scout, ${day}</b>: X refused the search, so there are no suggestions today.\n${html(refused)}`];
+  }
+  const n = run.suggestions.length;
+  if (!n) {
+    return [`🗨 <b>Reply scout, ${day}</b>: read ${run.postsRead} posts, none worth a reply today.`];
+  }
+  const blocks = [
+    `🗨 <b>Reply scout, ${day}</b>: ${n} ${n === 1 ? "post" : "posts"} to reply to by hand ` +
+      `(read ${run.postsRead}). Also on <a href="${html(adminUrl)}">/admin</a>.`,
+  ];
+  run.suggestions.forEach((s, i) => {
+    const text = s.postText.replace(/\s+/g, " ").trim();
+    const quote = text.length > 220 ? `${text.slice(0, 219).trimEnd()}…` : text;
+    const lines = [
+      `<b>${i + 1}. @${html(s.author.username)}</b> (${compact(s.author.followers)} followers, ` +
+        `${compact(s.metrics.likes)} likes) · <a href="${html(s.postUrl)}">the post</a>`,
+      `<i>${html(quote)}</i>`,
+      `Why: ${html(s.why)}`,
+      `<pre>${html(s.reply.text)}</pre>`,
+      `<a href="${html(s.reply.intent)}">Reply on X</a>` +
+        (s.reply.by === "data" ? " · a data draft" + (s.note ? ` (${html(s.note)})` : "") : ""),
+    ];
+    blocks.push(lines.join("\n"));
+  });
+  const messages: string[] = [];
+  let current = "";
+  for (const block of blocks) {
+    if (current && current.length + 2 + block.length > TELEGRAM_MESSAGE_LIMIT) {
+      messages.push(current);
+      current = "";
+    }
+    current = current ? `${current}\n\n${block}` : block;
+  }
+  if (current) messages.push(current);
+  return messages;
 }
 
 /* --------------------------------------------- checking a written reply */

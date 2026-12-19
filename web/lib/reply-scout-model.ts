@@ -16,7 +16,7 @@ import { MAX_SUGGESTIONS, OWN_USERNAME, type AccountVerdict } from "./reply-scou
  * chat and the API carry.
  *
  * The key is the pipeline's `GEMINI_API_KEY`, already a repository secret:
- * one call every other day, outside the poll job, so it cannot eat the
+ * one call a day, outside the poll job, so it cannot eat the
  * scans' rate limit the way the chat would have (which is why the chat has
  * its own key). REST, no SDK, like `chat-gemini.ts`; pure apart from the
  * fetch, so the tests can stand a scripted one in.
