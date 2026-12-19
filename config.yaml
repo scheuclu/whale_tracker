@@ -155,6 +155,13 @@ x:
   # days old is never posted. ~$0.20 a week posted by the account; with
   # drafts_to_telegram, sent to the operator's chat to post by hand.
   weekly_index: true
+  # The account's voice (src/whale/xvoice.py): rotating openers for the
+  # posts that repeat daily, and one dry aside per post picked by its facts
+  # (filed late or at the buzzer, a paper scan, a bracket wide enough to lose
+  # a house in, a 10% owner buying more). The joke is on the paperwork and
+  # the deadlines, never on a motive; the aside is dropped first when a post
+  # runs out of room, and the figures are written exactly as without it.
+  voice: true
 
 telegram:
   # The bot token and chat id are secrets and stay in the environment; this

@@ -53,6 +53,9 @@ What the feed carries, and why it is not every alert:
   the first run of this step starts with the day it runs on, so nothing from
   before is replayed.
 
+With `x.voice` on, `xvoice` adds rotating openers and one dry aside per
+post, picked by its facts; the facts are written the same either way.
+
 One cashtag per post: X refuses a second one (403), so the first, the post's
 subject, keeps its `$`. No hashtags and no @-mentions: X's automation rules
 forbid unsolicited automated mentions, and a feed that tags a member on each
@@ -76,7 +79,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
-from . import big_names, db, stats, telegram
+from . import big_names, db, stats, telegram, xvoice
 from .amounts import _usd
 from .config import Config
 
@@ -153,6 +156,32 @@ def _fit(head: list[str], items: list[str], tail: list[str], url: str | None) ->
     first, _, others = text.partition("\n")
     room = MAX_WEIGHT - weighted_length(others) - 2
     return first[: max(room, 20)].rstrip() + "…\n" + others
+
+
+# A voiced post keeps at least this many list lines before its aside may
+# take the place of the rest (counted, `+ N more`).
+VOICED_MIN_ITEMS = 2
+
+
+def _fit_voiced(head: list[str], items: list[str], tail: list[str], url: str | None,
+                quip: str | None) -> str:
+    """`_fit` with the voice's aside as the last line before the link. The
+    aside may take the place of list lines past the first
+    `VOICED_MIN_ITEMS` (they are counted), never of the head or the tail
+    (dates, a late or scanned filing's note); when even that does not fit,
+    the aside goes."""
+    if quip:
+        text = _fit(head, items, tail + [quip], url)
+        shown = sum(1 for line in text.split("\n") if line in items)
+        if weighted_length(text) <= MAX_WEIGHT and quip in text.split("\n") \
+                and shown >= min(len(items), VOICED_MIN_ITEMS):
+            return text
+    return _fit(head, items, tail, url)
+
+
+def _opener(voice: "xvoice.Voice | None", bank: tuple[str, ...], key: str, **facts) -> str:
+    """The first of `bank` without a voice (the plain wording), a rotation with one."""
+    return voice.pick(bank, key, **facts) if voice else bank[0].format(**facts)
 
 
 # --- wording ------------------------------------------------------------------
@@ -369,12 +398,19 @@ def _owner_labels(owner_lists: list) -> list[str]:
 # --- composing ----------------------------------------------------------------
 
 
-def compose(conn: sqlite3.Connection, alert, config: Config, link: bool = True) -> str | None:
+def compose(conn: sqlite3.Connection, alert, config: Config, link: bool = True,
+            voice: xvoice.Voice | None = None) -> str | None:
     """The post for one alert row, or None when the alert is not one the public
     account carries (see the module docstring). `link=False` leaves the link
     out, as a reply in the day's thread does: X bills a post with a link
-    about 13× a plain one, and the thread's overview carries the link."""
-    text = _compose(conn, alert, config, link)
+    about 13× a plain one, and the thread's overview carries the link.
+    With `x.voice` on, the post gets its opener and aside from `voice` (one
+    per thread, so the thread does not repeat a joke) or a fresh one."""
+    if not config.x.voice:
+        voice = None
+    elif voice is None:
+        voice = xvoice.Voice()
+    text = _compose(conn, alert, config, link, voice)
     return one_cashtag(text) if text is not None else None
 
 
@@ -395,21 +431,22 @@ def one_cashtag(text: str) -> str:
     return _CASHTAG_IN_TEXT.sub(keep_first, text)
 
 
-def _compose(conn: sqlite3.Connection, alert, config: Config, link: bool = True) -> str | None:
+def _compose(conn: sqlite3.Connection, alert, config: Config, link: bool = True,
+             voice: xvoice.Voice | None = None) -> str | None:
     base = config.dashboard_url
     if not base:
         return None
     kind = alert["kind"]
     if kind == stats.FILING_KIND:
-        return _filing_post(conn, alert, config, link)
+        return _filing_post(conn, alert, config, link, voice)
     if kind in _PER_TRADE_KINDS:
-        return _filing_post(conn, alert, config, link) if _carries_filing(conn, alert) else None
+        return _filing_post(conn, alert, config, link, voice) if _carries_filing(conn, alert) else None
     if kind == stats.CLUSTER_KIND:
-        return _cluster_post(alert, base, link)
+        return _cluster_post(alert, base, link, voice)
     if kind == stats.INSIDER_FILING_KIND:
-        return _insider_filing_post(conn, alert, base, link)
+        return _insider_filing_post(conn, alert, base, link, voice)
     if kind == stats.INSIDER_CLUSTER_KIND:
-        return _insider_cluster_post(conn, alert, base, link)
+        return _insider_cluster_post(conn, alert, base, link, voice)
     return None
 
 
@@ -458,7 +495,8 @@ def _small_lines(lines: list[dict]) -> list[str]:
     return out
 
 
-def _filing_post(conn, alert, config: Config, link: bool = True) -> str | None:
+def _filing_post(conn, alert, config: Config, link: bool = True,
+                 voice: xvoice.Voice | None = None) -> str | None:
     view = _filing_view(conn, alert["filing_id"], config)
     if view is None:
         return None
@@ -482,16 +520,16 @@ def _filing_post(conn, alert, config: Config, link: bool = True) -> str | None:
         head = [f"🏛 {member} disclosed {_plural(len(rows), 'trade')}, each {SMALL}"]
         items = []
     else:
-        head = [f"🏛 {member} disclosed {_plural(len(rows), 'trade')}:"]
+        head = [_opener(voice, xvoice.FILING_HEAD, f"head:{alert['id']}",
+                        member=member, trades=_plural(len(rows), 'trade'))]
         items = ([line["line"] for line in large_big] + _small_lines(small_big)
                  + [line["line"] for line in large_rest])
         if smaller:
             tail.append(f"+ {_plural(smaller, 'smaller trade')}, {SMALL} each")
     deadline = config.alerts.late_filing_days
-    late_by = stats.filing_late_by_days(
-        [stats.disclosure_delay_days(r["tx_date"], filing["filing_date"],
-                                     transcribed=bool(r.get("transcribed"))) for r in rows],
-        deadline)
+    delays = [stats.disclosure_delay_days(r["tx_date"], filing["filing_date"],
+                                          transcribed=bool(r.get("transcribed"))) for r in rows]
+    late_by = stats.filing_late_by_days(delays, deadline)
     if late_by is not None:
         head.insert(0, f"⏰ Filed {_plural(late_by, 'day')} past the {deadline}-day deadline")
     when = _when([r["tx_date"] for r in rows], filing["filing_date"], transcribed)
@@ -501,7 +539,14 @@ def _filing_post(conn, alert, config: Config, link: bool = True) -> str | None:
                     + ("page." if link else "dashboard."))
     url = _link(config.dashboard_url, telegram.member_page_url(name, None, filing["bioguide_id"]),
                 _filing_fragment(filing["doc_id"]))
-    return _fit(head, items, tail, url if link else None)
+    quip = None
+    if voice:
+        filed = _date(filing["filing_date"])
+        banks, facts = xvoice.filing_banks(late_by=late_by, transcribed=transcribed, delays=delays,
+                                           deadline=deadline, rows=rows, lines=lines)
+        quip = voice.pick(banks, f"{alert['kind']}:{alert['id']}",
+                          year=filed.year if filed else "", **facts)
+    return _fit_voiced(head, items, tail, url if link else None, quip)
 
 
 def filing_is_minor(conn, alert, config: Config) -> bool:
@@ -620,7 +665,7 @@ def _asset(name: str | None) -> str:
     return name if len(name) <= 32 else name[:31].rstrip() + "…"
 
 
-def _cluster_post(alert, base: str, link: bool = True) -> str | None:
+def _cluster_post(alert, base: str, link: bool = True, voice: xvoice.Voice | None = None) -> str | None:
     symbol, side = alert["ticker"], SIDE.get(alert["direction"] or "")
     if not symbol or not side:
         return None
@@ -634,7 +679,9 @@ def _cluster_post(alert, base: str, link: bool = True) -> str | None:
         items.append(", ".join(names))
     amount = volume_text(alert["volume_min_cents"], alert["volume_max_cents"])
     tail = [f"Disclosed: {amount} combined."] if amount else []
-    return _fit(head, items, tail, _link(base, _ticker_path(symbol)) if link else None)
+    quip = voice.pick(xvoice.CLUSTER_BUY if side == "bought" else xvoice.CLUSTER_SELL,
+                      f"{alert['kind']}:{alert['id']}") if voice else None
+    return _fit_voiced(head, items, tail, _link(base, _ticker_path(symbol)) if link else None, quip)
 
 
 def _parse_utc(iso: str) -> datetime:
@@ -714,7 +761,8 @@ def _insider_when(parts: list[dict]) -> str | None:
     return out + "."
 
 
-def _insider_filing_post(conn, alert, base: str, link: bool = True) -> str | None:
+def _insider_filing_post(conn, alert, base: str, link: bool = True,
+                         voice: xvoice.Voice | None = None) -> str | None:
     side = SIDE.get(alert["direction"] or "")
     if alert["insider_filing_id"] is None or not side:
         return None
@@ -734,16 +782,17 @@ def _insider_filing_post(conn, alert, base: str, link: bool = True) -> str | Non
         where = f"{issuer} ({cashtag(symbol)})"
     else:
         where = cashtag(symbol) or issuer
-    noun = "buy" if side == "bought" else "sale"
     if len(parts) == 1:
         value = _insider_value(parts[0]["alert"])
         what = f"{value} (shares × reported price)" if value else "shares; no price was reported"
-        head = [f"💼 Insider {noun} at {where}"]
+        head = [_opener(voice, xvoice.INSIDER_BUY_HEAD if side == "bought" else xvoice.INSIDER_SELL_HEAD,
+                        f"head:{alert['id']}", where=where)]
         items = [f"{_owner_labels([parts[0]['owners']])[0]} {side} {what}."]
         tail = []
     else:
         parts.sort(key=lambda p: -(p["alert"]["volume_min_cents"] or 0))
-        head = [f"💼 {len(parts)} insider {noun}s at {where}"]
+        head = [_opener(voice, xvoice.BURST_BUY_HEAD if side == "bought" else xvoice.BURST_SELL_HEAD,
+                        f"head:{alert['id']}", n=len(parts), where=where)]
         labels = _owner_labels([p["owners"] for p in parts])
         items = [f"{label} · {_insider_value(p['alert']) or 'no price reported'}"
                  for label, p in zip(labels, parts)]
@@ -765,7 +814,19 @@ def _insider_filing_post(conn, alert, base: str, link: bool = True) -> str | Non
                     one)
     else:
         url = _link(base, "/insiders")
-    return _fit(head, items, tail, url if link else None)
+    quip = None
+    if voice:
+        if len(parts) > 1:
+            banks = [xvoice.BURST_BUY if side == "bought" else xvoice.BURST_SELL]
+        else:
+            one_part = parts[0]
+            banks = xvoice.insider_banks(
+                side=side, owner=one_part["owners"][0] if one_part["owners"] else None,
+                value_cents=one_part["alert"]["volume_min_cents"],
+                plan=one_part["filing"]["aff_10b5_one"] == 1,
+                late=any(r["late"] == 1 for r in one_part["rows"]))
+        quip = voice.pick(banks, f"{alert['kind']}:{alert['id']}")
+    return _fit_voiced(head, items, tail, url if link else None, quip)
 
 
 def _insider_value(alert) -> str | None:
@@ -791,7 +852,8 @@ def _known_people(conn, names: list[str]) -> list[bool]:
     return [found.get(n, False) for n in names]
 
 
-def _insider_cluster_post(conn, alert, base: str, link: bool = True) -> str | None:
+def _insider_cluster_post(conn, alert, base: str, link: bool = True,
+                          voice: xvoice.Voice | None = None) -> str | None:
     symbol, side = alert["ticker"], SIDE.get(alert["direction"] or "")
     if not symbol or not side:
         return None
@@ -811,7 +873,10 @@ def _insider_cluster_post(conn, alert, base: str, link: bool = True) -> str | No
     value = _insider_value(alert)
     tail = [f"{value} in all (shares × reported price)."] if value else []
     url = _link(base, "/insiders") if plain else _link(base, _ticker_path(symbol), "#insiders")
-    return _fit(head, items, tail, url if link else None)
+    banks = ([xvoice.INSIDER_CLUSTER_BUY, xvoice.BURST_BUY] if side == "bought"
+             else [xvoice.INSIDER_CLUSTER_SELL, xvoice.BURST_SELL])
+    quip = voice.pick(banks, f"{alert['kind']}:{alert['id']}", n=n) if voice else None
+    return _fit_voiced(head, items, tail, url if link else None, quip)
 
 
 # --- posting ------------------------------------------------------------------
@@ -941,6 +1006,7 @@ class Thread:
     unposted: list = field(default_factory=list)   # alerts the feed does not carry
     head: str | None = None
     big: list[str] = field(default_factory=list)   # the day's big names, thread order
+    voice: xvoice.Voice | None = None         # with `x.voice`: the thread's picks so far
 
 
 def eastern_day(t: datetime) -> date:
@@ -992,8 +1058,9 @@ def build_thread(conn: sqlite3.Connection, config: Config, day: date) -> Thread:
     items, unposted = [], []
     alerts = _day_alerts(conn, day)
     bigs = {a["id"]: big_symbols(conn, a, config) for a in alerts}
+    voice = xvoice.Voice() if config.x.voice else None
     for alert in sorted(alerts, key=lambda a: _priority(a, bool(bigs[a["id"]]))):
-        text = compose(conn, alert, config, link=False)
+        text = compose(conn, alert, config, link=False, voice=voice)
         if text is None:
             unposted.append(alert)
         else:
@@ -1009,7 +1076,7 @@ def build_thread(conn: sqlite3.Connection, config: Config, day: date) -> Thread:
         if len(replies) >= config.x.max_replies:
             continue
         replies.append((alert, text))
-    thread = Thread(day, items, replies, unposted)
+    thread = Thread(day, items, replies, unposted, voice=voice)
     # The day's big names: the ones in convergences, insider filings and
     # trades over $50k first, those only in small trades after them.
     for want_large in (True, False):
@@ -1156,9 +1223,22 @@ def compose_overview(conn: sqlite3.Connection, config: Config, thread: Thread) -
 
     big = (f"⭐ Big names: {_names([cashtag(s) or s for s in thread.big], 60)}"
            if thread.big else None)
+    voice = thread.voice
+    key = f"day:{d.isoformat()}"
+    title = _opener(voice, xvoice.OVERVIEW_TITLE, key, day=f"{d:%a} {d:%b} {d.day}")
+    quip = None
+    if voice:
+        members = {_member_short(conn, a["filing_id"])[1] for a, _ in thread.items
+                   if (a["kind"] == stats.FILING_KIND or a["kind"] in _PER_TRADE_KINDS)
+                   and _member_short(conn, a["filing_id"])}
+        quip = voice.pick(xvoice.day_bank(
+            congress_members=len(members),
+            insiders=any(a["kind"] in (stats.INSIDER_FILING_KIND, stats.INSIDER_CLUSTER_KIND)
+                         for a, _ in thread.items),
+            convergence=any(a["kind"] == stats.CLUSTER_KIND for a, _ in thread.items)), key)
 
-    def build(largest: bool, names: bool, n_clusters: int) -> str:
-        lines = [f"🐱 {d:%a} {d:%b} {d.day} at a glance"]
+    def build(largest: bool, names: bool, n_clusters: int, aside: bool = False) -> str:
+        lines = [title]
         if big:
             lines.append(big)
         if congress:
@@ -1166,16 +1246,22 @@ def compose_overview(conn: sqlite3.Connection, config: Config, thread: Thread) -
         lines.extend(clusters[:n_clusters])
         if insiders:
             lines.extend(insiders if largest else insiders[:1])
+        if aside and quip:
+            lines.append(quip)
         lines += [pointer, url]
         return one_cashtag("\n".join(lines))
 
     shown = len(clusters)
     attempts = [(True, True, shown), (False, True, shown), (False, False, shown)]
     attempts += [(False, False, n) for n in range(shown - 1, -1, -1)]
-    for args in attempts:
-        text = build(*args)
-        if weighted_length(text) <= MAX_WEIGHT:
-            return text
+    # At each step the aside goes first: it is the one line with no fact.
+    asides = (True, False) if quip else (False,)
+    text = ""
+    for largest, names, n in attempts:
+        for aside in asides:
+            text = build(largest, names, n, aside)
+            if weighted_length(text) <= MAX_WEIGHT:
+                return text
     return text
 
 
@@ -1421,7 +1507,11 @@ def compose_index(conn: sqlite3.Connection, config: Config, monday: date) -> str
              f"S&P 500: {_pct(w.spy)}"]
     since = (f"Since {_day(w.start_date)}: bought {_pct(w.bought_since)}, sold {_pct(w.sold_since)}, "
              f"S&P 500 {_pct(w.spy_since)}.")
-    for extra in ([since, caveat], [caveat]):
+    extras = [[since, caveat], [caveat]]
+    if config.x.voice:
+        quip = xvoice.Voice().pick(xvoice.week_banks(w.bought, w.sold, w.spy), f"week:{monday.isoformat()}")
+        extras = [[since, quip, caveat], [quip, caveat]] + extras
+    for extra in extras:
         text = "\n".join(lines + extra + [url])
         if weighted_length(text) <= MAX_WEIGHT:
             return text

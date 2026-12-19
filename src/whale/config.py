@@ -545,7 +545,7 @@ def _parse_watch(raw: dict, index: int) -> WatchedMember:
 # watchlist: an unknown key is a typo, and `digest: true` under a misspelt
 # key would read as configured while sending nothing.
 X_KEYS = frozenset({"enabled", "max_replies", "max_insider_filings_per_day", "weekly_index",
-                    "drafts_to_telegram"})
+                    "drafts_to_telegram", "voice"})
 
 
 @dataclass
@@ -570,6 +570,10 @@ class XSettings:
     # chat (xpost.sync_drafts): each finished day's thread, and the weekly
     # index post when `weekly_index` is on. Independent of `enabled`.
     drafts_to_telegram: bool = False
+    # The account's voice (xvoice.py): rotating openers and one dry aside per
+    # post, picked by the post's facts. The facts are written the same either
+    # way. Off unless asked for.
+    voice: bool = False
 
 
 def _parse_x(raw) -> XSettings:
@@ -608,9 +612,12 @@ def _parse_x(raw) -> XSettings:
     drafts = raw.get("drafts_to_telegram", False)
     if not isinstance(drafts, bool):
         raise ConfigError(f"x.drafts_to_telegram must be true or false, not {drafts!r}")
+    voice = raw.get("voice", False)
+    if not isinstance(voice, bool):
+        raise ConfigError(f"x.voice must be true or false, not {voice!r}")
     return XSettings(enabled=enabled, max_replies=replies,
                      max_insider_filings_per_day=insider_cap, weekly_index=weekly,
-                     drafts_to_telegram=drafts)
+                     drafts_to_telegram=drafts, voice=voice)
 
 
 TELEGRAM_KEYS = frozenset({"digest", "public_channel", "public_max_age_hours", "public_max_per_run"})
