@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from whale import db, pipeline, stats, xpost
+from whale import db, pipeline, stats, xpost, xvoice
 from whale.config import Config, ConfigError, XSettings, _parse_x
 
 BASE = "https://www.fatcatwatch.com"
@@ -1129,3 +1129,112 @@ def test_drafts_to_telegram_must_be_a_boolean():
     assert _parse_x({}).drafts_to_telegram is False
     with pytest.raises(ConfigError, match="drafts_to_telegram"):
         _parse_x({"drafts_to_telegram": "yes"})
+
+
+# --- the voice (xvoice.py) ----------------------------------------------------
+
+
+def _voiced(**x):
+    return _config(voice=True, **x)
+
+
+def _all_lines(banks):
+    return [line for bank in banks for line in bank]
+
+
+FACTS = {"deadline": 45, "late_by": 12, "latest": 44, "n": 14, "year": 2026, "day": "Thu Dec 10",
+         "member": "Rep. A (R-VA5)", "trades": "3 trades", "where": "Acme ($ACME)"}
+
+
+def test_every_line_of_the_voice_is_short_plain_and_never_an_insinuation():
+    """The joke is on the paperwork, never on a motive; an aside adds no
+    figure the post does not carry, no cashtag, mention, hashtag or link."""
+    for line in _all_lines(xvoice.QUIPS) + _all_lines(xvoice.OPENERS):
+        text = line.format(**FACTS)
+        assert not xvoice.FORBIDDEN.search(text), text
+        assert not re.search(r"[@#]|https?:|\$[A-Za-z]", line), line
+    for line in _all_lines(xvoice.QUIPS):
+        assert xpost.weighted_length(line.format(**FACTS)) <= 72, line
+    # The list itself catches what it is there for.
+    for bad in ("Great timing!", "Insider trading, much?", "They knew.", "Nice profit", "Coincidence?"):
+        assert xvoice.FORBIDDEN.search(bad), bad
+
+
+def test_the_voice_is_off_unless_asked_for():
+    assert XSettings().voice is False and _parse_x({}).voice is False
+    assert _parse_x({"voice": True}).voice is True
+    with pytest.raises(ConfigError, match="x.voice"):
+        _parse_x({"voice": "yes"})
+
+
+def test_a_voiced_post_is_the_plain_post_and_one_aside_picked_by_its_facts(conn):
+    # One asset (no rotating opener): the facts are line for line the same.
+    fid = _member_filing(conn, [dict(action="sale", ticker="PG", tx_date="2026-08-01", **B1)],
+                         filing_date="2026-10-15")
+    alert = _alert(conn, stats.FILING_KIND, filing_id=fid)
+    plain = xpost.compose(conn, alert, _config()).splitlines()
+    voiced = xpost.compose(conn, alert, _voiced()).splitlines()
+    assert voiced[:-2] + voiced[-1:] == plain
+    assert voiced[-2] in [line.format(deadline=45) for line in xvoice.FILING_LATE]   # 30 days past
+
+
+def test_a_filing_at_the_buzzer_and_a_prompt_one_get_their_own_asides(conn):
+    fid = _member_filing(conn, [dict(action="purchase", ticker="KO", tx_date="2026-09-20", **B4)],
+                         filing_date="2026-11-03")                                   # 44 days
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _voiced())
+    assert text.splitlines()[-2] in [b.format(deadline=45, latest=44) for b in xvoice.FILING_BUZZER]
+    fid = _member_filing(conn, [dict(action="purchase", ticker="KO", tx_date="2026-10-30", **B4)],
+                         filing_date="2026-11-03", doc="2")                          # 4 days
+    text = xpost.compose(conn, _alert(conn, stats.FILING_KIND, filing_id=fid), _voiced())
+    assert text.splitlines()[-2] in [b.format(deadline=45) for b in xvoice.FILING_PROMPT]
+
+
+def test_an_insiders_aside_follows_their_role_and_a_10b5_1_plan(conn):
+    fund = _insider_filing(conn, owners=[("0001", "ARCH Venture Fund X, L.P.", 0, 0, 1, None)])
+    alert = _alert(conn, stats.INSIDER_FILING_KIND, ticker="ASPE", direction="buy", insider_filing_id=fund,
+                   volume_min_cents=2_000_000_000, volume_max_cents=2_000_000_000)
+    assert xpost.compose(conn, alert, _voiced()).splitlines()[-2] in xvoice.INSIDER_TEN_PCT
+    plan = _insider_filing(conn, owners=[("0002", "Kuan Arthur", 1, 1, 0, "CEO")], plan=1, accession="acc-2",
+                           rows=[("sale", "2026-10-30", 10.0, 0)])
+    alert = _alert(conn, stats.INSIDER_FILING_KIND, ticker="ASPE", direction="sell", insider_filing_id=plan,
+                   volume_min_cents=1_000_000, volume_max_cents=1_000_000)
+    text = xpost.compose(conn, alert, _voiced())
+    assert text.splitlines()[-2] in xvoice.INSIDER_PLAN
+    assert "Arthur Kuan (CEO, Director) sold $10k (shares × reported price)." in text
+
+
+def test_a_thread_tells_no_joke_twice_and_is_the_same_thread_on_every_run(conn):
+    for i in range(4):
+        fid = _insider_filing(conn, ticker=f"S{i}", issuer=(f"000000000{i}", f"Seller {i} Inc."),
+                              accession=f"acc-{i}", owners=[(f"00{i}", f"Doe Jane{i}", 1, 0, 0, "CFO")],
+                              rows=[("sale", "2026-12-08", 10.0, 0)])
+        _alert(conn, stats.INSIDER_FILING_KIND, ticker=f"S{i}", direction="sell", insider_filing_id=fid,
+               volume_min_cents=1_000_000 * (i + 1), volume_max_cents=1_000_000 * (i + 1))
+    conn.execute("UPDATE alerts SET fired_at = ?", (DAY_AT,))
+    conn.commit()
+    day = datetime(2026, 12, 10).date()
+    thread = xpost.build_thread(conn, _voiced(), day)
+    asides = [text.splitlines()[-1] for _, text in thread.replies]
+    assert len(asides) == 4 and len(set(asides)) == 4
+    assert all(a in xvoice.INSIDER_SELL for a in asides)
+    again = xpost.build_thread(conn, _voiced(), day)
+    assert [t for _, t in again.replies] == [t for _, t in thread.replies] and again.head == thread.head
+    assert thread.head.splitlines()[0] in [t.format(day="Thu Dec 10") for t in xvoice.OVERVIEW_TITLE]
+    assert "Congress was quiet. The C-suite was not." in thread.head.splitlines()
+
+
+def test_an_aside_never_pushes_a_post_past_280_or_its_facts_off_it(conn):
+    rows = [dict(action="purchase", ticker=f"T{i:02d}", **B4) for i in range(30)]
+    fid = _member_filing(conn, rows)
+    alert = _alert(conn, stats.FILING_KIND, filing_id=fid)
+    text = xpost.compose(conn, alert, _voiced())
+    lines = text.splitlines()
+    assert xpost.weighted_length(text) <= xpost.MAX_WEIGHT
+    assert sum(line.startswith("↗ Bought") for line in lines) >= xpost.VOICED_MIN_ITEMS
+    assert any(line.startswith("Traded Sep 24 · filed Nov 1") for line in lines)
+
+
+def test_the_weekly_aside_compares_the_week_and_never_says_who_won_money():
+    assert xvoice.week_banks(0.017, 0.010, 0.0) == [xvoice.WEEK_BOUGHT_AHEAD]
+    assert xvoice.week_banks(0.002, 0.010, 0.012) == [xvoice.WEEK_SPY_AHEAD]
+    assert xvoice.week_banks(-0.031, -0.034, -0.0312) == [xvoice.WEEK_ALL_RED, xvoice.WEEK_EVEN]

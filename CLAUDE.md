@@ -746,6 +746,24 @@ parser stays faithful to the PDF and the UI flags the row rather than
   stays as filed, and one list never mixes the orders. Companies and funds
   stay as filed less EDGAR's `/DE/`-style tags; issuer case stays as filed
   (AMETEK, NVIDIA style themselves).
+- **The voice** (`x.voice`, `src/whale/xvoice.py`; asked for on 2026-12-19:
+  "more fun and sarcastic, less repetitive pure data"): rotating openers
+  for the posts that repeat daily (the overview's title, a member's
+  filing, a single insider's Form 4) and **one aside per post**, its last
+  line before any link, picked from the banks that fit its facts (late,
+  at the buzzer, filed within a week, a paper scan, an open-ended or wide
+  bracket, a 10% owner buying more, a 10b5-1 plan …), most telling first.
+  The joke is on the paperwork, the brackets and the deadlines, **never on
+  a motive**: no line says or hints that anyone knew, timed or hid
+  anything (`xvoice.FORBIDDEN`, tested on every line), and an aside adds
+  no figure, cashtag, mention, hashtag or link. The facts are written
+  exactly as without it. An aside may replace list lines past the first
+  two (`VOICED_MIN_ITEMS`, counted as `+ N more`), never the dates or a
+  late or scanned filing's note, and goes first when a post is full; in
+  the weekly index post it goes before the since-start figures. Picks
+  are deterministic (bank rotated by a hash of the alert id or day) and
+  one `Voice` per thread skips lines already used, so a re-run builds the
+  same thread and no joke repeats in it while a fitting bank has another.
 - No hashtags and no @-mentions: X's automation rules forbid unsolicited
   automated mentions, and tagging a member on each trade reads as an
   accusation. The card X shows is the linked page's share card; robots.txt
