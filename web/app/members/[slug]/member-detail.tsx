@@ -13,6 +13,8 @@ import { assetLabel } from "@/lib/asset-label";
 import { Disclosure, RangeCaption } from "../../disclosure";
 import { BackLink, DataError, PAGE_STACK, Quiet } from "../../page-header";
 import { ShareControl } from "../../share-control";
+import { EmbedButton } from "../../embed-button";
+import { absoluteEmbed, memberEmbed } from "@/lib/embed";
 import { FollowButton, GetAlertsPopover } from "../../watchlist-client";
 import { NotifyMe } from "../../notify-me";
 import { absoluteUrl } from "@/lib/site";
@@ -98,6 +100,7 @@ export async function MemberDetail({
                 url={absoluteUrl(memberHref(member, bioguideId))}
                 text={`${member}${detail.party && detail.state ? ` (${detail.party}-${detail.state})` : ""}: disclosed stock trades from STOCK Act filings`}
               />
+              <EmbedButton embed={absoluteEmbed(memberEmbed(member, bioguideId))} what="trade list" />
             </>
           }
         />

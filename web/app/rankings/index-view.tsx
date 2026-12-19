@@ -1,9 +1,11 @@
 import { getBasket } from "@/lib/basket-queries";
 import { gapText, longDay, moveText, type BasketDay, type BasketModel, type BasketPopulation } from "@/lib/basket";
 import { QUOTING_RULES } from "@/lib/methodology";
+import { absoluteEmbed, CONGRESS_INDEX_EMBED } from "@/lib/embed";
 import { absoluteUrl } from "@/lib/site";
 import { Card, SectionTitle, StatTile } from "../charts";
 import { Disclosure } from "../disclosure";
+import { EmbedButton } from "../embed-button";
 import { DataError, PAGE_STACK, PageHeader, Quiet } from "../page-header";
 import { ShareControl } from "../share-control";
 import { ResponsiveTable, Segmented } from "../ui";
@@ -20,7 +22,7 @@ import { TRACK_PATH } from "./track-view";
  * index of stocks, built by a rule — never a portfolio, a return or a
  * profit — and the wording comes from the `congress-index` quoting rule.
  */
-export const INDEX_PATH = "/rankings?view=index";
+export const INDEX_PATH = CONGRESS_INDEX_EMBED.page;
 export const INSIDER_INDEX_PATH = "/rankings?view=insider-index";
 const INSIDER_TRACK_PATH = "/rankings?view=insiders";
 
@@ -280,7 +282,11 @@ export async function IndexView({
         <SectionTitle kicker={`${longDay(model.start_date)} = 100`}>The stocks they bought and sold</SectionTitle>
         <Card>
           <IndexChart days={days} model={model} who={copy.who} />
-          <p className="mt-4 max-w-[72ch] text-[13px] leading-relaxed text-muted-foreground">{copy.caption}</p>
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+            <p className="max-w-[72ch] text-[13px] leading-relaxed text-muted-foreground">{copy.caption}</p>
+            {/* Congress only: the insider index has no embed yet (lib/embed.ts). */}
+            {population === "congress" ? <EmbedButton embed={absoluteEmbed(CONGRESS_INDEX_EMBED)} /> : null}
+          </div>
         </Card>
       </section>
       <section>

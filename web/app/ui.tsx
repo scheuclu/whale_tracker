@@ -285,11 +285,14 @@ export function TickerChip({
   ticker,
   type,
   href,
+  prefetch,
 }: {
   ticker: string | null;
   type?: string | null;
   /** Defaults to the congressional ticker page; insider pages link to their own. */
   href?: string;
+  /** `false` on an embed, whose links open a new tab: prefetching there is wasted. */
+  prefetch?: boolean;
 }) {
   if (!ticker) {
     return (
@@ -304,6 +307,7 @@ export function TickerChip({
   return (
     <Link
       href={href ?? tickerHref(ticker)}
+      prefetch={prefetch}
       className={cn(
         CHIP,
         FOCUS_RING,
@@ -325,10 +329,13 @@ export function TickerChip({
 export function ScanTag({
   transcribed,
   docId,
+  prefetch,
 }: {
   transcribed: number | null | undefined;
   /** The filing's Clerk id: given, the tag links to its /scans inspection page. */
   docId?: string;
+  /** `false` on an embed (see TickerChip). */
+  prefetch?: boolean;
 }) {
   if (!transcribed) return null;
   const cls = cn(CHIP, SCAN);
@@ -338,6 +345,7 @@ export function ScanTag({
     return (
       <Link
         href={`/scans/${encodeURIComponent(docId)}`}
+        prefetch={prefetch}
         className={cn(cls, FOCUS_RING, "transition-[border-color,color] duration-(--dur) ease-(--ease-out) hover:border-foreground hover:text-foreground")}
         title={`${title} Click to inspect the scan.`}
       >

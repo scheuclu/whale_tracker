@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { NextConfig } from "next";
 import { PAGE_CDN_CACHE_CONTROL, PAGE_SOURCE } from "./lib/cache-policy";
-import { SECURITY_SOURCE, securityHeaders } from "./lib/security-headers";
+import { EMBED_SOURCE, SECURITY_SOURCE, securityHeaders } from "./lib/security-headers";
 import { FILTER_KEYS } from "./lib/feed-filters";
 
 const FEED_REDIRECT_KEYS = [...FILTER_KEYS.filter((k) => k !== "member"), "offset"];
@@ -83,16 +83,17 @@ const nextConfig: NextConfig = {
   // on every path, pages and API alike; why the CSP is shaped the way it is,
   // and how to add an origin to it: lib/security-headers.ts. VERCEL_ENV is
   // read at build time, so only a preview build allows the Vercel Toolbar.
+  // Embeds (`/embed/*`) get the same set with framing opened; the two sources
+  // are exact complements, so no path gets both.
   async headers() {
+    const env = {
+      dev: process.env.NODE_ENV === "development",
+      preview: process.env.VERCEL_ENV === "preview",
+    };
     return [
       { source: PAGE_SOURCE, headers: [{ key: "CDN-Cache-Control", value: PAGE_CDN_CACHE_CONTROL }] },
-      {
-        source: SECURITY_SOURCE,
-        headers: securityHeaders({
-          dev: process.env.NODE_ENV === "development",
-          preview: process.env.VERCEL_ENV === "preview",
-        }),
-      },
+      { source: SECURITY_SOURCE, headers: securityHeaders(env) },
+      { source: EMBED_SOURCE, headers: securityHeaders({ ...env, embed: true }) },
     ];
   },
 };

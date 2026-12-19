@@ -14,7 +14,7 @@ export type PageCase = {
   canonical?: string | null;
   /** Expected HTTP status; 200 by default. */
   status?: number;
-  /** The page carries `noindex` (search, scan pages, the 404). */
+  /** The page carries `noindex` (search, scan pages, embeds, the 404). */
   noindex?: boolean;
 };
 
@@ -53,6 +53,10 @@ export const PAGES: PageCase[] = [
   { path: "/signin", noindex: true },
   { path: "/methodology" },
   { path: "/chat" },
+  // Embeds (lib/embed.ts): noindex, canonical to the full page they show.
+  { path: "/embed/congress-index", canonical: "/rankings?view=index", noindex: true },
+  { path: "/embed/congress-index?theme=dark", canonical: "/rankings?view=index", noindex: true },
+  { path: "/embed/members/nancy-pelosi-p000197", canonical: "/members/nancy-pelosi-p000197", noindex: true },
   { path: "/this-page-does-not-exist", status: 404, canonical: null, noindex: true },
 ];
 

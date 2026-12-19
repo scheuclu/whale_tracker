@@ -12,7 +12,9 @@ import { Code, LegalPage, TextLink, type LegalSection } from "../legal";
  * account record in lib/subscription-store.ts), the "Email me" box
  * (app/notify-me.tsx, lib/notify.ts) and the emailed-link limits
  * (lib/email-limits.ts), the on-device watchlist (app/account-store.ts) and
- * the digest email (lib/email-digest.ts, Resend).
+ * the digest email (lib/email-digest.ts, Resend), and the embeds other sites
+ * can frame (app/embed/, lib/embed.ts: no cookie, no session, framable only
+ * under /embed/ per lib/security-headers.ts).
  * Change this page in the same PR as any change to those.
  */
 
@@ -50,6 +52,15 @@ const SECTIONS: LegalSection[] = [
           a short browser check. Vercel keeps these request logs for a limited time
           (between one hour and 30 days, depending on the hosting plan); we look at them only to fix errors and
           stop abuse.
+        </p>
+        <p>
+          <strong>Embedded charts.</strong> Other websites can show some of our charts and lists in a frame on
+          their own pages (an &ldquo;embed&rdquo;, served from <Code>/embed/</Code> on this domain). When you read
+          a page with one, your browser loads it from us, so it is counted as a page view exactly as above, with
+          the page that embeds it as the referring site, and it appears in our hosting logs. An embed sets no
+          cookies, stores nothing in your browser, does not read your sign-in and loads nothing from anyone else;
+          clicking its source link is counted, without anything about you. The site that embeds it may collect
+          data of its own under its own policy.
         </p>
         <p>
           <strong>Your theme.</strong> If you switch between light and dark mode, the choice is saved in your own

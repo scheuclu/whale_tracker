@@ -1,15 +1,13 @@
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
-import { cache } from "react";
-import { resolveMemberSlug } from "@/lib/entities";
 import { range } from "@/lib/format";
-import { getPoliticianDetail } from "@/lib/queries";
 import { clip, entityCard, pageMetadata } from "@/lib/seo";
 import { chamberTitle, plural } from "@/lib/site";
 import { breadcrumbLd, personLd } from "@/lib/structured-data";
 import { Empty } from "../../charts";
 import { JsonLd } from "../../json-ld";
 import { MemberDetail } from "./member-detail";
+import { decodeSlug as decode, loadMember as load } from "./member-load";
 
 export const dynamic = "force-dynamic";
 
@@ -17,24 +15,6 @@ type Props = {
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ action?: string }>;
 };
-
-function decode(segment: string): string {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
-}
-
-/** Slug → member → whole record, once per request for metadata and page. */
-const load = cache(async (slug: string) => {
-  const ref = await resolveMemberSlug(decode(slug));
-  if (!ref) return null;
-  const detail = await getPoliticianDetail(ref.name);
-  // The aggregate picks the id from an arbitrary row of the group; the
-  // resolved one is the id the URL is built on.
-  return { ref, detail: detail && { ...detail, bioguide_id: ref.bioguideId ?? detail.bioguide_id } };
-});
 
 /**
  * A non-canonical slug (a stale name part, or a name-only slug for a member

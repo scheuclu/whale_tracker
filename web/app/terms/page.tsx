@@ -113,7 +113,8 @@ const SECTIONS: LegalSection[] = [
           <TextLink href="/methodology#machines">API</TextLink>. Please name FatCat Watch, link the original
           filing so readers can check it, and follow the{" "}
           <TextLink href="/methodology#rules">rules for quoting</TextLink>, so a range is not reported as a
-          precise figure.
+          precise figure. Some charts and lists have an &ldquo;Embed&rdquo; button with code to show them on your
+          own site; you may use it as long as the source link to FatCat Watch stays in place and visible.
         </p>
         <p>
           The API is free and needs no key. Keep automated use reasonable: cache what you fetch, and do not send

@@ -43,6 +43,9 @@ test("every page gets the CDN header", () => {
     "/tickers/BRK.B",
     "/methodology",
     "/iconic", // only the exact metadata-image names are excluded
+    // Embeds are pages: held on the CDN like any other (lib/embed.ts).
+    "/embed/congress-index",
+    "/embed/members/nancy-pelosi-p000197",
   ]) {
     assert.ok(matches(p), p);
   }

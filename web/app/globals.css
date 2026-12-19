@@ -1286,3 +1286,12 @@
   box-shadow: 0 0 0 2px var(--card-solid), 0 0 0 4px var(--ring);
   border-radius: 12px;
 }
+
+/* Embeds (app/embed/, lib/embed.ts): the frame (embed-frame.tsx) is the
+   whole document. No canvas colour and no glow behind it, so its rounded
+   corners sit on the publisher's own page. Unlayered, so it wins over the
+   body rules in @layer base whatever their specificity. */
+html:has(.embed-main),
+html:has(.embed-main) body {
+  background: transparent;
+}
