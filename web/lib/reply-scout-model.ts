@@ -24,6 +24,7 @@ import { MAX_SUGGESTIONS, OWN_USERNAME, type AccountVerdict } from "./reply-scou
 
 /** The pipeline's and the chat's model. */
 export const SCOUT_MODEL = DEFAULT_CHAT_MODEL;
+export const SCOUT_MAX_OUTPUT_TOKENS = 65_536;
 const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
 const TIMEOUT_MS = 180_000;
 
@@ -170,7 +171,10 @@ export function scoutRequest(candidates: ModelCandidate[], now: Date) {
     generationConfig: {
       responseMimeType: "application/json",
       responseSchema: SCOUT_SCHEMA,
-      maxOutputTokens: 16_384,
+      // High thinking counts against this limit: at 16,384 a batch of 20
+      // candidates ran out (MAX_TOKENS, 2026-12-17) and the run fell back to
+      // the data drafts. 65,536 is the model's ceiling; a run uses a few cents.
+      maxOutputTokens: SCOUT_MAX_OUTPUT_TOKENS,
       thinkingConfig: { thinkingLevel: "high" },
     },
   };

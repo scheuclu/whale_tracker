@@ -759,8 +759,9 @@ parser stays faithful to the PDF and the UI flags the row rather than
   `getInsiderIssuer`, `getMemberTrack`, `getBasket`), each with one link
   carrying `utm_source=x_reply` and an X compose link (`intent/post`, with
   `in_reply_to` when a post link was pasted). The operator posts by hand.
-  The pasted text is read for cashtags, capitalised tickers members traded,
-  surnames in the roster and the post id, then dropped: never stored or
+  The pasted text is read for cashtags, capitalised tickers members traded
+  (not in text written in capitals, `shouting`: a wire headline's ON and
+  BILL are words), surnames in the roster and the post id, then dropped: never stored or
   logged. Drafts follow the range, insider-value and wording rules and fit
   X's weighted 280 (`xLength` mirrors `xpost.weighted_length`).
 - **The reply scout** (`.github/workflows/reply-scout.yml`,
@@ -791,7 +792,9 @@ parser stays faithful to the PDF and the UI flags the row rather than
   most engaged first, a listed account's posts ×1.5; it is
   grounded by `replyDrafts` on its text and link; **one Gemini call**
   (`reply-scout-model.ts`, REST like the chat, `gemini-3.8-flash` at high
-  thinking, JSON in a response schema, `QUOTING_RULES` embedded, strangers'
+  thinking with `SCOUT_MAX_OUTPUT_TOKENS` (65,536, the model's ceiling:
+  thinking counts against it, and at 16,384 a 20-post batch stopped at
+  MAX_TOKENS on 2026-12-17), JSON in a response schema, `QUOTING_RULES` embedded, strangers'
   text fenced as data) picks at most six posts, writes each reply and says
   which authors to keep checking. It uses the pipeline's `GEMINI_API_KEY`
   (already a repository secret; one call every other day outside the poll

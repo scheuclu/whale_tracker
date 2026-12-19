@@ -33,7 +33,7 @@ import {
   type ScoutPost,
   type ScoutRun,
 } from "./reply-scout.ts";
-import { geminiScoutModel, parseScoutOutput, SCOUT_MODEL, SCOUT_SYSTEM, scoutUserPrompt, type ModelCandidate, type ScoutModel } from "./reply-scout-model.ts";
+import { geminiScoutModel, parseScoutOutput, SCOUT_MAX_OUTPUT_TOKENS, SCOUT_MODEL, SCOUT_SYSTEM, scoutRequest, scoutUserPrompt, type ModelCandidate, type ScoutModel } from "./reply-scout-model.ts";
 import { readNothing, runScout, SearchStop, type SearchFn } from "./reply-scout-run.ts";
 import { createMemorySubscriptionBackend } from "./subscription-store.ts";
 
@@ -474,6 +474,14 @@ test("a run X refused before reading anything moves neither the wait nor the sea
   assert.ok(window >= 47 * 3_600_000, `searched ${window / 3_600_000} h back, not since the refused run`);
   assert.ok(!readNothing(r.run!));
   assert.match((await runScout({ backend, search: async () => fixture(), model: null, modelName: null, now: later, log: () => {} })).skipped ?? "", /last run/);
+});
+
+test("the model has room to think through a full batch", () => {
+  // At 16,384 output tokens a 20-candidate batch at high thinking ran out (MAX_TOKENS, 2026-12-17).
+  const body = scoutRequest([], NOW);
+  assert.equal(body.generationConfig.maxOutputTokens, SCOUT_MAX_OUTPUT_TOKENS);
+  assert.equal(SCOUT_MAX_OUTPUT_TOKENS, 65_536);
+  assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "high");
 });
 
 test("the model is told the site's quoting rules, and strangers' text is fenced as data", () => {

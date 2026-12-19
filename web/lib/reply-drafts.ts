@@ -102,7 +102,7 @@ export function extractTargets(input: string): ReplyTargets {
   for (const m of text.matchAll(CASHTAG_RE)) add(tickers, m[1].toUpperCase().replace("_", "."));
   // A pasted link's path ("/status/…", a handle) is not prose to read names from.
   const prose = text.replace(/https?:\/\/\S+/g, " ");
-  for (const m of prose.matchAll(CAPS_RE)) if (!NOT_TICKERS.has(m[1])) add(tickers, m[1]);
+  if (!shouting(prose)) for (const m of prose.matchAll(CAPS_RE)) if (!NOT_TICKERS.has(m[1])) add(tickers, m[1]);
   const single = text.trim();
   if (!/\s/.test(single) && SYMBOL.test(single.toUpperCase()) && !NOT_TICKERS.has(single.toUpperCase())) {
     add(tickers, single.toUpperCase().replace(/^\$/, ""));
@@ -117,6 +117,18 @@ export function extractTargets(input: string): ReplyTargets {
   if (/^[A-Za-z][A-Za-z'-]{2,}$/.test(single)) add(lastNames, single[0].toUpperCase() + single.slice(1).toLowerCase());
   const post = /(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/status\/(\d{5,25})/.exec(text);
   return { tickers, bioguides, lastNames, postId: post?.[1] ?? null };
+}
+
+/**
+ * Text written in capitals (a wire headline: "US SENATE TO VOTE … ON VETO
+ * OVERRIDE OF EPSTEIN FILES BILL-…"), where every word looks like a ticker:
+ * only its cashtags name stocks. The scout matched ON and BILL in that
+ * headline on 2026-12-17.
+ */
+export function shouting(text: string): boolean {
+  const letters = text.replace(/[^A-Za-z]/g, "");
+  if (letters.length < 20) return false;
+  return letters.replace(/[^A-Z]/g, "").length / letters.length >= 0.7;
 }
 
 /**
