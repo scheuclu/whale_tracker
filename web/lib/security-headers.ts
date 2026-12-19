@@ -17,7 +17,8 @@
  * So `script-src` is `'self' 'unsafe-inline'` and everything else is locked to
  * this origin: no third-party script, style, font, image, frame or fetch
  * origin is allowed, objects are off, `<base>` cannot be repointed, forms
- * post only here, and no other site may frame a page. The residual risk is an
+ * post only here, and no other site may frame a page — except an embed (below).
+ * The residual risk is an
  * injected inline script — which needs an HTML-injection bug first; React
  * escapes every rendered string and nothing here sets raw HTML from data
  * (the JSON-LD blocks escape `<`, `>` and `&`: `serializeLd`,
@@ -35,9 +36,21 @@ export type CspEnv = {
   preview?: boolean;
 };
 
+/**
+ * Embeds (`/embed/*`, app/embed/) are the one exception to "no site may
+ * frame a page": they exist to be put in an iframe on a blog or a newsroom's
+ * article, so they answer `frame-ancestors *` and send no X-Frame-Options.
+ * Nothing else about the policy changes: an embed loads only from this
+ * origin like any page, reads no session (lib/embed.ts) and has no form or
+ * button that acts for a signed-in reader, so being framed lends a hostile
+ * page nothing to click through. Every other path stays `'none'` / `DENY`,
+ * which the tests pin path by path.
+ */
+export type Framing = { embed?: boolean };
+
 type Directives = Record<string, string[]>;
 
-export function cspDirectives({ dev = false, preview = false }: CspEnv = {}): Directives {
+export function cspDirectives({ dev = false, preview = false, embed = false }: CspEnv & Framing = {}): Directives {
   const d: Directives = {
     "default-src": ["'self'"],
     // 'unsafe-inline': see the note above. Vercel Web Analytics is served
@@ -68,8 +81,8 @@ export function cspDirectives({ dev = false, preview = false }: CspEnv = {}): Di
     // Google is still listed for the admin.
     "form-action": ["'self'", "https://accounts.google.com", "https://vercel.com"],
     // No site may frame a page (clickjacking); X-Frame-Options says the same
-    // for browsers that predate CSP 2.
-    "frame-ancestors": ["'none'"],
+    // for browsers that predate CSP 2. An embed may be framed by any site.
+    "frame-ancestors": embed ? ["*"] : ["'none'"],
   };
   if (dev) {
     d["script-src"].push("'unsafe-eval'", "https://va.vercel-scripts.com");
@@ -89,7 +102,7 @@ export function cspDirectives({ dev = false, preview = false }: CspEnv = {}): Di
   return d;
 }
 
-export function contentSecurityPolicy(env: CspEnv = {}): string {
+export function contentSecurityPolicy(env: CspEnv & Framing = {}): string {
   return Object.entries(cspDirectives(env))
     .map(([k, v]) => `${k} ${v.join(" ")}`)
     .join("; ");
@@ -123,17 +136,32 @@ export const PERMISSIONS_POLICY = [
   "browsing-topics=()",
 ].join(", ");
 
-/** Every response, pages and API alike. */
-export function securityHeaders(env: CspEnv = {}): { key: string; value: string }[] {
-  return [
+/**
+ * Every response, pages and API alike. An embed gets the same set with its
+ * framing opened: `frame-ancestors *` and no X-Frame-Options (whose only
+ * values are DENY and SAMEORIGIN; ALLOW-FROM was never widely supported and
+ * is ignored now, so leaving it out is the only way to say "anyone").
+ */
+export function securityHeaders(env: CspEnv & Framing = {}): { key: string; value: string }[] {
+  const headers = [
     { key: "Content-Security-Policy", value: contentSecurityPolicy(env) },
     { key: "Strict-Transport-Security", value: HSTS },
     { key: "X-Content-Type-Options", value: "nosniff" },
     { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
     { key: "Permissions-Policy", value: PERMISSIONS_POLICY },
-    { key: "X-Frame-Options", value: "DENY" },
   ];
+  return env.embed ? headers : [...headers, { key: "X-Frame-Options", value: "DENY" }];
 }
 
-/** The path every security header applies to: all of them. */
-export const SECURITY_SOURCE = "/:path*";
+/**
+ * The two path sets, exact complements, as path-to-regexp sources for
+ * `next.config.ts` `headers()` that are also plain regexes (which is how the
+ * tests check them). Two sets rather than one with an override, because a
+ * later `headers()` entry can replace a header but never remove one: an
+ * embed matched by both would still carry X-Frame-Options: DENY.
+ *
+ * SECURITY_SOURCE: every path but `/embed` and below — the locked set.
+ * EMBED_SOURCE: `/embed` and everything below it — the framable set.
+ */
+export const SECURITY_SOURCE = "/((?!embed(?:/|$)).*)";
+export const EMBED_SOURCE = "/(embed(?:/.*)?)";

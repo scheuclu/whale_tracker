@@ -79,8 +79,8 @@ const SHORT_TYPE: Record<string, string> = {
 };
 
 /** The ticker chip, or for a row with no ticker its asset type in short. */
-export function TickerCell({ ticker, type }: { ticker: string | null; type: string | null }) {
-  if (ticker) return <TickerChip ticker={ticker} type={type} />;
+export function TickerCell({ ticker, type, prefetch }: { ticker: string | null; type: string | null; prefetch?: boolean }) {
+  if (ticker) return <TickerChip ticker={ticker} type={type} prefetch={prefetch} />;
   const full = type ? ASSET_TYPE_LABEL[type] ?? type : "no ticker";
   return (
     <span className="text-[12px] text-muted-foreground" title={full}>
@@ -107,7 +107,8 @@ export function TradeDelay({
   return <DelayTag days={r.delay_days} inconsistent={r.dates_inconsistent} />;
 }
 
-function FilingLink({ href }: { href: string }) {
+/** The row's link to the filing as published (also the embed's compact row, app/embed/). */
+export function FilingLink({ href }: { href: string }) {
   return (
     <OutboundLink
       href={href}

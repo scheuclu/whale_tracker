@@ -1306,6 +1306,27 @@ it.
   in the same PR. `/terms` restates the methodology's rules (not advice, not
   evidence of wrongdoing, as filed) and must never contradict
   `web/lib/methodology.ts`.
+- **Embeds** (`/embed/*`, `web/lib/embed.ts`, `web/app/embed/`): views made
+  for other sites' iframes, each with a visible "Source: FatCat Watch" link to
+  its full page. Asked for on 2026-12-19 to earn links. Two so far: Congress
+  vs S&P 500 (`/embed/congress-index`, caption = the `congress-index` quoting
+  rule) and a member's newest trades (`/embed/members/<slug>`, the member
+  page's slug resolution and query, the trade row's cells in two lines). An
+  "Embed" button on the source page copies the snippet (`embed_copy {kind,
+  theme}`). **Framing is opened for `/embed/*` only**: `frame-ancestors *` and
+  no X-Frame-Options there, every other path `'none'` + `DENY`; the two
+  `headers()` sources are exact complements (a later entry can replace a
+  header but not remove one), pinned in `security-headers.test.ts` and
+  `e2e/embed.spec.ts`. **The backlink is the snippet's plain link under the
+  iframe**, not the one inside it: a link inside an iframe belongs to the
+  framed document, so search engines count it as ours. Embeds are pages
+  (CDN header via `PAGE_SOURCE`, `noindex`, canonical = the full page), read
+  no cookie, render without the site header/footer (`app/site-chrome.tsx`,
+  which is also where `?theme=light|dark` forces next-themes), open every
+  link in a new tab and never prefetch. The frame is the iframe's height,
+  title and source line pinned and only the middle scrolling, so the
+  attribution shows at any height. A new embed is a spec in `lib/embed.ts`,
+  a page under `app/embed/`, a button and a line in `e2e/routes.ts`.
 - **`/api/health`** is for uptime monitors: 200 `ok` / 503 `degraded`, never
   cached, no error text. Freshness is judged on the last pipeline write
   (`MAX(sync_state.updated_at)`, written by every run) against
