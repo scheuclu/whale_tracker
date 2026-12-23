@@ -27,8 +27,6 @@ import {
  */
 export function HeaderAccountButton() {
   const account = useAccount();
-  const [href, setHref] = useState("/signin");
-  useEffect(() => setHref(signInHref()), []);
 
   if (account.status === "signed_in") {
     const initial = account.account.email.charAt(0).toUpperCase();
@@ -46,13 +44,23 @@ export function HeaderAccountButton() {
       </a>
     );
   }
+  // `next` is added only as the link is used. Written into the page, it gave a
+  // crawler that runs scripts a new sign-in URL to queue on every page.
+  const addReturnPath = (e: React.SyntheticEvent<HTMLAnchorElement>) => {
+    e.currentTarget.href = signInHref();
+  };
   return (
     <a
-      href={href}
+      href="/signin"
       className={cn(ICON_BUTTON, account.status === "loading" && "opacity-0")}
       aria-label="Sign in"
       title="Sign in"
-      onClick={() => trackEvent("header_account_click", { signed_in: false })}
+      // Pointer down comes before a middle click or "open in new tab"; click covers the keyboard.
+      onPointerDown={addReturnPath}
+      onClick={(e) => {
+        addReturnPath(e);
+        trackEvent("header_account_click", { signed_in: false });
+      }}
     >
       <UserRound className="size-4" aria-hidden />
     </a>
