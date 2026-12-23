@@ -136,6 +136,53 @@ test("sign-in entry point keeps the page to return to; account routes refuse oth
  */
 const KNOWN_OVERFLOW: Record<string, string> = {};
 
+/**
+ * A trade row's cells never run into each other or out of the row
+ * (app/trade-row.tsx). At 640-768px the one-line grid had no room for the
+ * asset cell, so its tags sat under the delay and filing link; at 390px the
+ * date beside "Sell (partial)" was cut to "D...". Text boxes are compared, not
+ * cell boxes: a collapsed cell's own box hides the overlap.
+ */
+test.describe("trade rows fit", () => {
+  for (const path of ["/members/nancy-pelosi-p000197", "/tickers/NVDA"]) {
+    test(`no overlapping cells or cut dates on ${path}`, async ({ page }) => {
+      await visit(page, path);
+      await expect(page.locator("li[data-filing]").first()).toBeVisible();
+      for (const width of [390, 640, 768, 1023, 1024]) {
+        await page.setViewportSize({ width, height: 900 });
+        const bad = await page.locator("li[data-filing]").evaluateAll((rows) => {
+          const boxes = (cell: Element) =>
+            [cell, ...cell.querySelectorAll("*")]
+              .filter((e) => !e.closest(".sr-only") && e.getClientRects().length > 0)
+              .filter((e) => [...e.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()))
+              .map((e) => e.getBoundingClientRect());
+          return rows
+            .filter((row) => {
+              const edge = row.getBoundingClientRect().right + 1;
+              const cells = [...row.children].map(boxes);
+              const outside = cells.flat().some((b) => b.right > edge);
+              const overlap = cells.some((as, i) =>
+                as.some((a) =>
+                  cells.slice(i + 1).flat().some(
+                    (b) =>
+                      Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+                      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+                  )
+                )
+              );
+              const cutDate = [...row.querySelectorAll(".tabular")].some(
+                (e) => /^[A-Z][a-z]{2} \d/.test(e.textContent ?? "") && e.scrollWidth > e.clientWidth + 1
+              );
+              return outside || overlap || cutDate;
+            })
+            .map((row) => (row as HTMLElement).innerText.replace(/\s+/g, " ").slice(0, 90));
+        });
+        expect(bad, `rows that do not fit at ${width}px`).toEqual([]);
+      }
+    });
+  }
+});
+
 test.describe("phone width (390px)", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   for (const path of ["/", "/feed", "/politicians", "/members/nancy-pelosi-p000197", "/tickers/MSFT", "/insiders", "/rankings?view=trends", "/methodology"]) {
