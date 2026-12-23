@@ -84,6 +84,42 @@ test.describe("signed in", () => {
     await expect(page.getByText(email)).toHaveCount(0);
   });
 
+  test("a new account is asked who to follow, and opens the dashboard when it is done", async ({ page }) => {
+    const email = `e2e-new-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`;
+    await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(signLoginToken(email, SECRET!))}&next=%2Faccount`);
+    await expect(page.getByRole("heading", { level: 1, name: "Who should we watch for you?" })).toBeVisible();
+    const finish = page.getByRole("button", { name: "See what they filed" });
+    await expect(finish).toBeDisabled();
+
+    // Real members and stocks, one tap each; the page stays put while picking.
+    const picks = page.locator("[data-welcome-pick] button[data-follow-kind]");
+    await expect(picks).toHaveCount(12);
+    const member = await picks.first().getAttribute("data-follow-id");
+    const ticker = await picks.last().getAttribute("data-follow-id");
+    await picks.first().click();
+    await picks.last().click();
+    await expect(page.locator("[data-welcome-finish]")).toContainText("Following 2.");
+    await expect(page.locator("[data-welcome]")).toBeVisible();
+
+    await finish.click();
+    await expect(page.getByRole("heading", { level: 1, name: "Your dashboard" })).toBeVisible();
+    await expect(page.locator(`[data-followed-member='${member}']`)).toBeVisible();
+    await expect(page.locator(`[data-followed-ticker='${ticker}']`)).toBeVisible();
+    // Under four follows it suggests more, never one already followed.
+    await expect(page.getByRole("heading", { name: "Follow a few more" })).toBeVisible();
+    await expect(page.locator(`[data-welcome-pick] [data-follow-id='${member}']`)).toHaveCount(0);
+  });
+
+  test("a new account can take every congressional filing instead of choosing", async ({ page }) => {
+    const email = `e2e-every-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`;
+    await visit(page, `/api/auth/email/callback?token=${encodeURIComponent(signLoginToken(email, SECRET!))}&next=%2Faccount`);
+    await page.getByRole("button", { name: "Email me everything" }).click();
+    await expect(page.locator("[data-welcome-finish]")).toContainText("You get every congressional filing.");
+    await page.getByRole("button", { name: "See what they filed" }).click();
+    await expect(page.getByRole("heading", { name: "Latest from Congress" })).toBeVisible();
+    await expect(page.getByLabel(/Every congressional filing/)).toBeChecked();
+  });
+
   test("the admin page lists accounts to an ADMIN_EMAILS address and to no one else", async ({ page }) => {
     const admin = process.env.ADMIN_EMAILS?.split(/[\s,]+/).find((e) => e.includes("@"));
     test.skip(!admin, "needs ADMIN_EMAILS on the server");

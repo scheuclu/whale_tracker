@@ -2,14 +2,13 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, LogOut, Mail, Plus, Trash2, UserRound, X } from "lucide-react";
+import { Check, LogOut, Mail, Trash2, UserRound, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
-import { BUTTON, BUTTON_PRIMARY, FIELD } from "./ui";
+import { BUTTON, BUTTON_PRIMARY, FIELD, FOCUS_RING } from "./ui";
 import { Card } from "./charts";
 import { ICON_BUTTON } from "./nav";
 import { useAccount } from "./watchlist-client";
-import { isBioguideId, isWatchTicker } from "@/lib/watchlist";
 import {
   changeFollows,
   deleteAccount,
@@ -284,52 +283,40 @@ export function UnfollowButton({ kind, id, label }: { kind: "member" | "ticker" 
   );
 }
 
-/** Follow by symbol or Bioguide ID, for someone who knows exactly what they want. */
-export function AddFollowForm() {
-  const [value, setValue] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+/** One email setting: its name, what it sends, and an iOS-style switch (a checkbox underneath). */
+function SettingRow({
+  title,
+  children,
+  checked,
+  disabled,
+  dimmed,
+  onChange,
+}: {
+  title: string;
+  children: React.ReactNode;
+  checked: boolean;
+  disabled: boolean;
+  dimmed?: boolean;
+  onChange: (on: boolean) => void;
+}) {
   return (
-    <form
-      onSubmit={async (e) => {
-        e.preventDefault();
-        setError(null);
-        const raw = value.trim().toUpperCase();
-        if (!raw) return;
-        const change = isBioguideId(raw)
-          ? { add: { members: [raw] } }
-          : isWatchTicker(raw)
-            ? { add: { tickers: [raw] } }
-            : null;
-        if (!change) {
-          setError("Enter a ticker (NVDA, BRK.B) or a member's Bioguide ID (P000197).");
-          return;
-        }
-        setBusy(true);
-        const ok = await changeFollows(change);
-        setBusy(false);
-        trackEvent("watchlist_toggle", { kind: isBioguideId(raw) ? "member" : "ticker", id: raw, followed: true, from: "dashboard_add", ok });
-        if (ok) setValue("");
-        else setError("Could not add that right now. Please try again.");
-      }}
-      className="space-y-1.5"
-    >
-      <div className="flex items-center gap-2">
-        <input
-          type="text"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          placeholder="Ticker or Bioguide ID"
-          aria-label="Add a ticker or Bioguide ID"
-          className={FIELD}
-        />
-        <button type="submit" disabled={busy} className={BUTTON_PRIMARY}>
-          <Plus className="size-3.5" aria-hidden />
-          Follow
-        </button>
-      </div>
-      {error ? <p className="pl-1 text-[12.5px] text-ink-2">{error}</p> : null}
-    </form>
+    <label className={cn("flex cursor-pointer items-center justify-between gap-5 py-3.5", dimmed && "opacity-50")}>
+      <span className="min-w-0">
+        <span className="block text-[15px] font-semibold text-foreground">{title}</span>
+        <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground">{children}</span>
+      </span>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        className={cn(
+          "relative h-[28px] w-[46px] shrink-0 cursor-pointer appearance-none rounded-full bg-foreground/[0.16] transition-colors duration-(--dur) checked:bg-primary",
+          "before:absolute before:left-[2px] before:top-[2px] before:size-[24px] before:rounded-full before:bg-white before:shadow-[0_1px_3px_rgba(0,0,0,0.25)] before:transition-transform before:duration-(--dur) checked:before:translate-x-[18px] dark:checked:before:bg-black",
+          FOCUS_RING
+        )}
+      />
+    </label>
   );
 }
 
@@ -360,118 +347,94 @@ function SignedInPanel({ account }: { account: Account }) {
     else setNotice("Could not delete the account. Please try again.");
   };
 
-  const followed = account.members.length + account.tickers.length + (account.insiders?.length ?? 0);
+  const off = !account.emailAlerts;
 
   return (
-    <Card className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary text-[15px] font-semibold text-primary-foreground">
-            {account.email.charAt(0).toUpperCase()}
-          </span>
-          <div className="min-w-0">
-            <p className="truncate text-[15px] font-semibold text-foreground">{account.email}</p>
-            <p className="text-[12.5px] text-muted-foreground">
-              Following {followed} · synced to this account
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={async () => {
-            await signOut();
-            window.location.assign("/");
-          }}
-          className={cn(BUTTON, "h-8 text-[12.5px]")}
-        >
-          <LogOut className="size-3.5" aria-hidden />
-          Sign out
-        </button>
-      </div>
-
-      <div className="space-y-2.5 border-t border-border/70 pt-4 text-[14px]">
-        <label className="flex cursor-pointer items-start gap-2.5">
-          <input
-            type="checkbox"
-            checked={account.emailAlerts}
-            disabled={saving}
-            onChange={(e) => save("emailAlerts", e.target.checked)}
-            className="mt-1 size-4 accent-foreground"
-          />
-          <span>
-            <strong className="font-semibold">Daily email digest</strong> — at most one email a day when a member or
-            ticker you follow files new trades
-          </span>
-        </label>
-        <label className={cn("flex cursor-pointer items-start gap-2.5", !account.emailAlerts && "opacity-50")}>
-          <input
-            type="checkbox"
+    <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] lg:gap-5">
+      <Card className="py-2 sm:py-2.5">
+        <div className="divide-y divide-border/70">
+          <SettingRow title="Daily email" checked={account.emailAlerts} disabled={saving} onChange={(on) => save("emailAlerts", on)}>
+            New trades by anyone, or in any stock, you follow. At most one a day, and only when there is news.
+          </SettingRow>
+          <SettingRow
+            title="Every congressional filing"
             checked={Boolean(account.congressFeed)}
-            disabled={saving || !account.emailAlerts}
-            onChange={(e) => save("congressFeed", e.target.checked)}
-            className="mt-1 size-4 accent-foreground"
-          />
-          <span>
-            <strong className="font-semibold">Every congressional filing</strong> — every new stock trade a member of
-            Congress discloses, whoever files it
-          </span>
-        </label>
-        <label className={cn("flex cursor-pointer items-start gap-2.5", !account.emailAlerts && "opacity-50")}>
-          <input
-            type="checkbox"
+            disabled={saving || off}
+            dimmed={off}
+            onChange={(on) => save("congressFeed", on)}
+          >
+            Adds every new stock trade a member of Congress discloses, whoever files it.
+          </SettingRow>
+          <SettingRow
+            title="Cluster alerts"
             checked={account.clusters}
-            disabled={saving || !account.emailAlerts}
-            onChange={(e) => save("clusters", e.target.checked)}
-            className="mt-1 size-4 accent-foreground"
-          />
-          <span>
-            <strong className="font-semibold">Cluster alerts</strong> — several members of Congress or corporate
-            insiders trading the same ticker in one direction
-          </span>
-        </label>
-        <label className={cn("flex cursor-pointer items-start gap-2.5", !account.emailAlerts && "opacity-50")}>
-          <input
-            type="checkbox"
+            disabled={saving || off}
+            dimmed={off}
+            onChange={(on) => save("clusters", on)}
+          >
+            Several members of Congress, or several insiders, trading the same stock the same way.
+          </SettingRow>
+          <SettingRow
+            title="Weekly roundup"
             checked={account.weeklyDigest}
-            disabled={saving || !account.emailAlerts}
-            onChange={(e) => save("weeklyDigest", e.target.checked)}
-            className="mt-1 size-4 accent-foreground"
-          />
-          <span>
-            <strong className="font-semibold">Weekly roundup</strong> — a summary of the week&apos;s clusters
-          </span>
-        </label>
+            disabled={saving || off}
+            dimmed={off}
+            onChange={(on) => save("weeklyDigest", on)}
+          >
+            A summary of the week&apos;s clusters.
+          </SettingRow>
+        </div>
         {notice ? (
-          <p role="status" className="flex items-center gap-1.5 pl-6.5 text-[12.5px] text-muted-foreground">
+          <p role="status" className="flex items-center gap-1.5 border-t border-border/70 py-3 text-[12.5px] text-muted-foreground">
             <Check className="size-3.5" aria-hidden />
             {notice}
           </p>
         ) : null}
-      </div>
+      </Card>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-4">
-        {confirmDelete ? (
-          <>
-            <span className="text-[13px] text-ink-2">Delete the account and everything it follows?</span>
-            <button type="button" disabled={saving} onClick={onDelete} className={cn(BUTTON_PRIMARY, "h-8 text-[12.5px]")}>
-              Delete
-            </button>
-            <button type="button" onClick={() => setConfirmDelete(false)} className={cn(BUTTON, "h-8 text-[12.5px]")}>
-              Keep it
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setConfirmDelete(true)}
-            className={cn(BUTTON, "h-8 text-[12.5px] text-ink-2")}
-          >
-            <Trash2 className="size-3.5" aria-hidden />
-            Delete account
-          </button>
-        )}
-      </div>
-    </Card>
+      <Card className="space-y-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-[16px] font-semibold text-primary-foreground">
+            {account.email.charAt(0).toUpperCase()}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-[15px] font-semibold text-foreground">{account.email}</p>
+            <p className="text-[12.5px] text-muted-foreground">Your follows are kept on every device</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {confirmDelete ? (
+            <>
+              <span className="w-full text-[13px] text-ink-2">Delete the account and everything it follows?</span>
+              <button type="button" disabled={saving} onClick={onDelete} className={BUTTON_PRIMARY}>
+                Delete
+              </button>
+              <button type="button" onClick={() => setConfirmDelete(false)} className={BUTTON}>
+                Keep it
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={async () => {
+                  await signOut();
+                  window.location.assign("/");
+                }}
+                className={BUTTON}
+              >
+                <LogOut className="size-3.5" aria-hidden />
+                Sign out
+              </button>
+              <button type="button" onClick={() => setConfirmDelete(true)} className={cn(BUTTON, "text-ink-2")}>
+                <Trash2 className="size-3.5" aria-hidden />
+                Delete account
+              </button>
+            </>
+          )}
+        </div>
+      </Card>
+    </div>
   );
 }
 

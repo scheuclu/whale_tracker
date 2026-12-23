@@ -61,7 +61,7 @@ export function useWatchlist() {
   const signedIn = account.status === "signed_in";
   const state = signedIn ? stored : EMPTY_WATCHLIST;
 
-  const toggle = useCallback((item: { kind: WatchKind; id: string; label?: string }) => {
+  const toggle = useCallback((item: { kind: WatchKind; id: string; label?: string; from?: string }) => {
     const id = item.id.trim().toUpperCase();
     const ids = item.kind === "member" ? { members: [id] } : item.kind === "ticker" ? { tickers: [id] } : { insiders: [id] };
     // Loading means a session cookie is there and being checked: the change
@@ -80,6 +80,7 @@ export function useWatchlist() {
       id,
       followed,
       total: next.members.length + next.tickers.length,
+      ...(item.from ? { from: item.from } : {}),
     });
     return followed;
   }, []);
@@ -104,11 +105,14 @@ export function FollowButton({
   kind,
   id,
   label,
+  from,
   className,
 }: {
   kind: WatchKind;
   id: string;
   label?: string;
+  /** Where the button sits, for the `watchlist_toggle` event. */
+  from?: string;
   className?: string;
 }) {
   const { state, mounted, toggle } = useWatchlist();
@@ -122,7 +126,7 @@ export function FollowButton({
       data-follow-kind={kind}
       data-follow-id={normId}
       aria-pressed={isFollowed}
-      onClick={() => toggle({ kind, id: normId, label })}
+      onClick={() => toggle({ kind, id: normId, label, from })}
       className={cn(
         isFollowed ? BUTTON_PRIMARY : BUTTON,
         "h-8 px-3.5 text-[13px]",
