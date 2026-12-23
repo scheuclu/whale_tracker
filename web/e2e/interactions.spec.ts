@@ -106,7 +106,12 @@ test("theme toggle switches and persists", async ({ page }) => {
 test("sign-in entry point keeps the page to return to; account routes refuse other sites", async ({ page }) => {
   await visit(page, "/tickers/MSFT");
   const signIn = page.getByRole("link", { name: "Sign in", exact: true });
+  // No per-page URL in the page itself (a crawler would queue one for every page).
+  await expect(signIn).toHaveAttribute("href", "/signin");
+  // A right or middle click gets the return path too, before the menu or the new tab.
+  await signIn.dispatchEvent("pointerdown");
   await expect(signIn).toHaveAttribute("href", "/signin?next=%2Ftickers%2FMSFT");
+  await visit(page, "/tickers/MSFT");
   await signIn.click();
   await expect(page).toHaveURL(/\/signin\?next=%2Ftickers%2FMSFT$/);
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
