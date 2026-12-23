@@ -2,10 +2,13 @@ import { getDb } from "./db";
 import { getInsiderIssuer, getInsiderTrades, type InsiderTradeRow, type IssuerRow } from "./insider-queries";
 import { getAlerts, type AlertRow } from "./alert-queries";
 import {
+  getConsensusTickers,
   getPoliticianDetail,
+  getPoliticians,
   getTickers,
   getTransactions,
   type PoliticianDetail,
+  type PoliticianRow,
   type TickerRow,
   type TransactionRow,
 } from "./queries";
@@ -116,4 +119,36 @@ export async function getFollowedClusterAlerts(tickers: string[], limit = 10): P
   return alerts
     .filter((a) => (a.kind === "cluster" || a.kind === "insider_cluster") && a.ticker != null && set.has(a.ticker))
     .slice(0, limit);
+}
+
+/** The window suggestions are counted over: one full disclosure deadline and then some. */
+export const SUGGESTION_DAYS = 90;
+
+export type FollowSuggestions = {
+  /** Members with the most trades in the window, matched to the roster (a follow needs the id). */
+  members: (PoliticianRow & { bioguide_id: string })[];
+  /** Stocks the most members traded in the window. */
+  tickers: TickerRow[];
+};
+
+/**
+ * Who and what a reader could follow next, minus what they already do: the
+ * busiest filers and the most widely traded stocks. Ranked by counts, never
+ * by an amount (brackets) or by how a trade turned out: a suggestion to
+ * follow is not a judgement of the trades.
+ */
+export async function getFollowSuggestions(
+  follows: { members: string[]; tickers: string[] },
+  limit = 6
+): Promise<FollowSuggestions> {
+  const [members, tickers] = await Promise.all([
+    getPoliticians(SUGGESTION_DAYS, limit + follows.members.length + 10, { key: "trades", dir: "desc" }),
+    getConsensusTickers(SUGGESTION_DAYS, limit + follows.tickers.length),
+  ]);
+  return {
+    members: members
+      .filter((m): m is PoliticianRow & { bioguide_id: string } => !!m.bioguide_id && !follows.members.includes(m.bioguide_id))
+      .slice(0, limit),
+    tickers: tickers.filter((t) => !follows.tickers.includes(t.ticker)).slice(0, limit),
+  };
 }

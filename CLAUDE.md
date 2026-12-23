@@ -1112,6 +1112,14 @@ parser stays faithful to the PDF and the UI flags the row rather than
   `private, no-store` (`cache-policy.test.ts` pins them); everywhere else the browser fetches `/api/account` (`no-store`), and
   the readable `fcw_signed_in` hint cookie spares signed-out visitors that.
   `/watchlist` 308s to `/account`.
+- **A new account's first screen asks who to follow** (`Welcome` in
+  `app/account/page.tsx`, asked for on 2026-12-23): it used to be four zeros
+  and a "Bioguide ID" box. Shown while nothing is followed and
+  `congressFeed` is off. Suggestions (`getFollowSuggestions`) rank by counts
+  over 90 days, never by an amount or an outcome. Follows save as tapped but
+  the page waits for the finish button (`WelcomeFinish`), so the first tap
+  does not swap the screen away. With follows, the order is follows, latest
+  filings, then settings; under four follows it keeps suggesting.
 - The dashboard's figures come from the pages' own queries filtered to the
   follows (`lib/account-queries.ts`); congressional and Form 4 stay apart.
 - The watchlist in localStorage is the account's mirror
