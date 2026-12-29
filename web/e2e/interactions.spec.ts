@@ -209,6 +209,13 @@ test.describe("phone width (390px)", () => {
  */
 test.describe("phone width (320px)", () => {
   test.use({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
+  // Its day headers carry a date, a flag and two counts on one line; a future date with its year is the widest.
+  test("no horizontal overflow on /feed", async ({ page }) => {
+    await visit(page, "/feed");
+    const [scroll, client] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+    expect(scroll, "page wider than the viewport").toBeLessThanOrEqual(client);
+  });
+
   test("no horizontal overflow on / and every section tab is on screen", async ({ page }) => {
     await visit(page, "/");
     const { scroll, client } = await page.evaluate(() => ({

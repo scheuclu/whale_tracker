@@ -138,9 +138,15 @@ function DaySection({ day, today, index }: { day: DayGroup<TransactionRow>; toda
           <span className="hidden text-[12px] leading-tight text-muted-foreground sm:inline">traded</span>
         )}
         <span className="flex-1" />
-        <span className="tabular whitespace-nowrap rounded-full bg-card/85 px-2.5 py-0.5 text-[11.5px] font-medium leading-tight text-muted-foreground ring-1 ring-border/70">
+        <span
+          className={cn(
+            "tabular whitespace-nowrap rounded-full bg-card/85 px-2.5 py-0.5 text-[11.5px] font-medium leading-tight text-muted-foreground ring-1 ring-border/70",
+            day.future && "max-[359px]:hidden"
+          )}
+        >
           {day.trades} {day.trades === 1 ? "trade" : "trades"}
-          <span className={day.future ? "max-[379px]:hidden" : undefined}>
+          {/* Beside the "future date" flag and a date with its year, a phone has no room for the second count (the narrowest, for either). */}
+          <span className={day.future ? "max-sm:hidden" : undefined}>
             <span aria-hidden> · </span>
             {day.filings} {day.filings === 1 ? "filing" : "filings"}
           </span>

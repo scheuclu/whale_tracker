@@ -442,6 +442,8 @@ export async function getTransactions(
   opts: TransactionFilters & {
     /** Only rows whose text named an option contract (the ticker page's Options section). */
     options?: boolean;
+    /** Only rows of these filings (the email digest: what the pipeline found since the last one). */
+    docIds?: string[];
     /** "filed": newest disclosure first (the landing page). "amount": the
      *  largest disclosed bracket first, by its floor, an open-ended one first
      *  among equal floors (the weekly recap). Default: newest trade date first. */
@@ -457,6 +459,11 @@ export async function getTransactions(
     // Before the migration no row can qualify, and the column cannot be named.
     if (!hasOptionColumns(db)) return [];
     where.push("t.option_kind IS NOT NULL");
+  }
+  if (opts.docIds) {
+    // One JSON parameter, not one per id: a long window can name more filings than SQLite takes parameters.
+    where.push("f.doc_id IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(opts.docIds));
   }
   params.push(opts.limit ?? 100, opts.offset ?? 0);
   const sectors = hasIssuerTables(db);

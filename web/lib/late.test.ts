@@ -82,7 +82,9 @@ test("late filings carry their late rows, each with its own delay past the deadl
     for (const r of f.late) {
       assert.equal(r.doc_id, f.doc_id);
       assert.ok(r.delay_days > q.STOCK_ACT_DEADLINE_DAYS, `${f.doc_id}: row ${r.id} is late`);
-      assert.equal(r.dates_inconsistent, 0, "a row with contradictory dates has no delay, so is never late");
+      // What voids a delay is a trade dated after its own filing. `dates_inconsistent` is about the form's
+      // Notification Date, which never enters the delay: such a row can be late (McBath, filed 2026-12-22).
+      assert.ok(r.tx_date && f.filing_date && r.tx_date <= f.filing_date, `${f.doc_id}: row ${r.id} filed after its trade`);
     }
   }
 });
