@@ -83,7 +83,11 @@ const NOT_TICKERS = new Set([
 ]);
 const CASHTAG_RE = /(?<![\w$])\$([A-Za-z]{1,6}(?:[._][A-Za-z]{1,2})?)(?![A-Za-z0-9_])/g;
 const CAPS_RE = /(?<![\w$])([A-Z]{2,5})(?![A-Za-z0-9_])/g;
-const NAME_RE = /(?<![\w])([A-Z][a-z]+(?:[-'][A-Z][a-z]+)?)(?![\w])/g;
+// A capitalised word, inner capitals included (McConnell, DelBene, LaHood:
+// the plain `[A-Z][a-z]+` matched none of them, so no post about Sen.
+// McConnell was ever grounded), and an O'/-joined part (O'Rourke,
+// Ocasio-Cortez).
+const NAME_RE = /(?<![\w])([A-Z][a-z]*(?:[A-Z][a-z]+)*(?:[-'][A-Z][a-z]+)?)(?![\w])/g;
 const MAX_TICKERS = 2;
 const MAX_MEMBERS = 2;
 
@@ -113,7 +117,15 @@ export function extractTargets(input: string): ReplyTargets {
     if (BIOGUIDE.test(id)) add(bioguides, id);
   }
   const lastNames: string[] = [];
-  for (const m of prose.matchAll(NAME_RE)) if (m[1].length >= 3) add(lastNames, m[1]);
+  let previous: RegExpMatchArray | null = null;
+  for (const m of prose.matchAll(NAME_RE)) {
+    if (m[1].length >= 3) add(lastNames, m[1]);
+    // Two names a space apart may be one surname: Van Epps, Wasserman Schultz.
+    if (previous && previous.index! + previous[1].length + 1 === m.index && prose[m.index - 1] === " ") {
+      add(lastNames, `${previous[1]} ${m[1]}`);
+    }
+    previous = m;
+  }
   if (/^[A-Za-z][A-Za-z'-]{2,}$/.test(single)) add(lastNames, single[0].toUpperCase() + single.slice(1).toLowerCase());
   const post = /(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/status\/(\d{5,25})/.exec(text);
   return { tickers, bioguides, lastNames, postId: post?.[1] ?? null };
