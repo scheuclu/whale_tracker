@@ -1137,6 +1137,14 @@ parser stays faithful to the PDF and the UI flags the row rather than
   trades by followed insiders. Insider pages: `/insiders/<name>-<cik>`
   (`insiderHref`); `/insiders?cik=` and `/insiders?t=` 308 to the profile and
   to `/tickers/<SYM>#insiders`.
+- **The digest email lists congressional trades by filing**
+  (`digestFilings`, asked for on 2026-12-29): a line per filing with its
+  trade count and its three largest trades by disclosed bracket, never a sum;
+  "Among the largest" when an unnamed trade shares the bracket. Up to 20
+  filings, the rest counted with a link. A line per trade let one 3,013-trade
+  filing (McBath, 2026-12-22) fill the email. The match reads its whole
+  window, with no row limit, for the same reason. For a reader without the
+  Congress feed the counts are of followed trades only, and the email says so.
 - Env: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (redirect URI
   `<origin>/api/auth/google/callback`, registered per origin), plus the
   existing `ALERTS_SECRET`, Blob and `RESEND_API_KEY`. Missing pieces hide

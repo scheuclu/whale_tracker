@@ -5,7 +5,8 @@ import {
   type AlertKind,
   type AlertRow,
 } from "./alert-queries";
-import { ACTION_LABEL, insiderIssuerHref, memberHref, price, range, shares, tickerHref, usd } from "./format";
+import { monthDay, todayIso } from "./feed";
+import { ACTION_LABEL, filingAnchor, insiderIssuerHref, memberHref, price, range, shares, tickerHref, usd } from "./format";
 import { filedAfter, isClusterAlert, isListedInsiderTrade } from "./disclosure-window";
 import { getDb } from "./db";
 import { getInsiderTrades, type InsiderTradeRow } from "./insider-queries";
@@ -30,6 +31,8 @@ export function resendFromAddress(env: Env = process.env): string {
 
 export interface DigestMatches {
   sinceDate: string;
+  /** Every congressional filing (the Congress feed), or only the rows of followed members and stocks. */
+  congressScope: "all" | "followed";
   congressTrades: TransactionRow[];
   insiderTrades: InsiderTradeRow[];
   clusterAlerts: AlertRow[];
@@ -124,7 +127,7 @@ export async function matchSubscriberDigest(
   // Newest filings first, per followed item: the digest is about what was
   // disclosed since the last one, and a late filing carries an old trade date.
   // The query reads the digest's own window and every row in it (the email
-  // lists the first 20 and counts the rest). It used to read the newest 1,000
+  // lists them by filing: `digestFilings`). It used to read the newest 1,000
   // rows (60 for a watchlist) and cut the window out of those: McBath's
   // 3,013-row filing of 2026-12-22 filled both, and every other member's
   // filing of those days went missing from the digest without a word.
@@ -161,10 +164,46 @@ export async function matchSubscriberDigest(
 
   return {
     sinceDate,
+    congressScope: sub.congressFeed ? "all" : "followed",
     congressTrades,
     insiderTrades,
     clusterAlerts,
   };
+}
+
+/** Filings the email lists before it counts the rest. */
+const FILINGS_LISTED = 20;
+/** Trades named on a filing's line. */
+const TRADES_NAMED = 3;
+
+export type DigestFiling = {
+  docId: string;
+  /** The filing's trades in this digest, largest disclosed bracket first. */
+  trades: TransactionRow[];
+};
+
+/** Largest first by the bracket's floor, an open-ended one first among equal floors: `TRANSACTION_ORDER.amount`. */
+function byDisclosedSize(a: TransactionRow, b: TransactionRow): number {
+  const floor = (r: TransactionRow) => r.amount_exact_cents ?? r.amount_min_cents ?? -1;
+  const ceiling = (r: TransactionRow) =>
+    r.amount_exact_cents ?? r.amount_max_cents ?? (r.amount_min_cents == null ? -1 : Infinity);
+  if (floor(a) !== floor(b)) return floor(b) - floor(a);
+  return ceiling(a) === ceiling(b) ? 0 : ceiling(b) - ceiling(a);
+}
+
+/**
+ * The digest's congressional rows as filings, in the order the rows came
+ * (newest filing first). One line a filing, because a line a trade let one
+ * 3,013-trade filing (McBath, 2026-12-22) fill the whole email.
+ */
+export function digestFilings(rows: TransactionRow[]): DigestFiling[] {
+  const byDoc = new Map<string, TransactionRow[]>();
+  for (const r of rows) {
+    const trades = byDoc.get(r.doc_id);
+    if (trades) trades.push(r);
+    else byDoc.set(r.doc_id, [r]);
+  }
+  return [...byDoc].map(([docId, trades]) => ({ docId, trades: trades.sort(byDisclosedSize) }));
 }
 
 function escapeHtml(s: string): string {
@@ -283,6 +322,12 @@ export function renderFollowConfirmEmail(
   return { subject, html, text };
 }
 
+/** An asset's name where there is no ticker: a bond's can run to a paragraph. */
+function clip(name: string): string {
+  const s = name.replace(/\s+/g, " ").trim();
+  return s.length > 48 ? `${s.slice(0, 47).trimEnd()}…` : s;
+}
+
 export function renderDigestEmail(
   matches: DigestMatches,
   urls: { manageUrl: string; unsubscribeUrl: string }
@@ -300,28 +345,70 @@ export function renderDigestEmail(
   const htmlSections: string[] = [];
 
   if (matches.congressTrades.length > 0) {
-    textLines.push(`CONGRESSIONAL TRADES (${matches.congressTrades.length} disclosed under the STOCK Act):`);
-    const itemsHtml = matches.congressTrades.slice(0, 20).map((r) => {
-      const act = ACTION_LABEL[r.action] ?? r.action;
-      const amt = range(r.amount_min_cents, r.amount_max_cents, r.amount_exact_cents);
-      const sym = r.ticker ?? "no ticker";
-      const scanNote = r.transcribed ? " (transcribed from scan)" : "";
-      textLines.push(
-        `- ${r.member_name}: ${act} ${sym} · disclosed ${amt}${scanNote} · traded ${r.tx_date ?? "—"}`
-      );
+    const filings = digestFilings(matches.congressTrades);
+    const today = todayIso();
+    const count = (n: number, noun: string) => `${n.toLocaleString("en-US")} ${n === 1 ? noun : `${noun}s`}`;
+    const followed = matches.congressScope === "followed";
+    const scope = followed ? "Counts only the trades by members and in stocks you follow." : null;
+    textLines.push(
+      `CONGRESSIONAL TRADES (${count(matches.congressTrades.length, "trade")} in ${count(filings.length, "filing")} under the STOCK Act):`
+    );
+    if (scope) textLines.push(scope);
+
+    const itemsHtml = filings.slice(0, FILINGS_LISTED).map(({ docId, trades }) => {
+      const r0 = trades[0];
+      const named = trades.slice(0, TRADES_NAMED).map((r) => {
+        const act = ACTION_LABEL[r.action] ?? r.action;
+        const name = r.ticker ?? clip(r.asset_name);
+        const amount = r.amount_exact_cents == null && r.amount_min_cents == null
+          ? "no amount read"
+          : range(r.amount_min_cents, r.amount_max_cents, r.amount_exact_cents);
+        // A scan's date is a model's unchecked reading: it stays on the site, where it is marked.
+        const traded = r.tx_date && !r.transcribed ? ` (traded ${monthDay(r.tx_date, today)})` : "";
+        const label = escapeHtml(name);
+        return {
+          text: `${act} ${name} ${amount}${traded}`,
+          html: `${escapeHtml(act)} ${
+            r.ticker
+              ? `<strong><a href="${escapeHtml(absoluteUrl(tickerHref(r.ticker)))}" style="color:#1d1d1f;">${label}</a></strong>`
+              : label
+          } ${escapeHtml(amount)}<span style="color:#6e6e73;">${escapeHtml(traded)}</span>`,
+        };
+      });
+      const facts = [
+        count(trades.length, "trade"),
+        ...(r0.filing_date ? [`filed ${monthDay(r0.filing_date, today)}`] : []),
+        ...(r0.transcribed ? ["transcribed from scan"] : []),
+      ].join(" · ");
+      // Brackets are wide, so many trades share the top one: then those named are some of the largest, not the largest.
+      const tied = trades.length > TRADES_NAMED && byDisclosedSize(trades[TRADES_NAMED - 1], trades[TRADES_NAMED]) === 0;
+      const lead = trades.length <= TRADES_NAMED ? "" : tied ? "Among the largest: " : "Largest: ";
+      const href = `${absoluteUrl(memberHref(r0.member_name, r0.bioguide_id))}#${filingAnchor(docId)}`;
+      textLines.push(`- ${r0.member_name}: ${facts} · ${lead}${named.map((t) => t.text).join("; ")}`);
       return `<li style="padding:8px 0;border-bottom:1px solid #f0f0f2;font-size:14px;line-height:1.45;">
-        <strong><a href="${escapeHtml(absoluteUrl(memberHref(r.member_name, r.bioguide_id)))}" style="color:#1d1d1f;text-decoration:none;">${escapeHtml(r.member_name)}</a></strong>
-        · ${escapeHtml(act)}
-        ${r.ticker ? `<strong><a href="${escapeHtml(absoluteUrl(tickerHref(r.ticker)))}" style="color:#1d1d1f;">${escapeHtml(r.ticker)}</a></strong>` : escapeHtml(sym)}
-        · disclosed <strong>${escapeHtml(amt)}</strong>${r.transcribed ? ` <em>(transcribed from scan)</em>` : ""}
-        <span style="color:#6e6e73;"> · traded ${escapeHtml(r.tx_date ?? "—")}</span>
+        <strong><a href="${escapeHtml(href)}" style="color:#1d1d1f;text-decoration:none;">${escapeHtml(r0.member_name)}</a></strong>
+        <span style="color:#6e6e73;"> · ${escapeHtml(facts)}</span><br>
+        ${lead}${named.map((t) => t.html).join("; ")}
       </li>`;
     });
+
+    const rest = filings.slice(FILINGS_LISTED);
+    if (rest.length > 0) {
+      const more = `+ ${count(rest.length, "more filing")} (${count(rest.reduce((n, f) => n + f.trades.length, 0), "trade")})`;
+      const href = absoluteUrl(followed ? "/account" : "/feed");
+      textLines.push(`${more}: ${href}`);
+      itemsHtml.push(
+        `<li style="padding:8px 0;font-size:14px;line-height:1.45;"><a href="${escapeHtml(href)}" style="color:#1d1d1f;">${escapeHtml(more)}</a></li>`
+      );
+    }
     textLines.push("");
     htmlSections.push(`
       <h2 style="margin:20px 0 8px;font-size:14px;text-transform:uppercase;letter-spacing:0.05em;color:#6e6e73;">
         Congressional STOCK Act Disclosures (Bracket Ranges)
       </h2>
+      <p style="margin:0 0 4px;font-size:13px;color:#6e6e73;">${escapeHtml(
+        `${count(matches.congressTrades.length, "trade")} in ${count(filings.length, "filing")}, amounts as disclosed.${scope ? ` ${scope}` : ""}`
+      )}</p>
       <ul style="list-style:none;margin:0;padding:0;">${itemsHtml.join("")}</ul>
     `);
   }
