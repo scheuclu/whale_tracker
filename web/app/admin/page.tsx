@@ -1,15 +1,14 @@
 import type { Metadata } from "next";
-import { cookies } from "next/headers";
-import { accountSource, isAdminEmail, sortAccounts, summarizeAccounts, type FollowCount } from "@/lib/admin";
+import { accountSource, sortAccounts, summarizeAccounts, type FollowCount } from "@/lib/admin";
 import { getFollowNames } from "@/lib/admin-queries";
-import { googleCredentials, readSession, SESSION_COOKIE } from "@/lib/auth";
+import { googleCredentials } from "@/lib/auth";
+import { parseMessageFilter } from "@/lib/contact-store";
 import { resendConfigured } from "@/lib/email-digest";
 import { insiderHref, memberHref, shortDate, tickerHref } from "@/lib/format";
 import { pageMetadata } from "@/lib/seo";
 import { plural } from "@/lib/site";
 import { subscriptionBackend } from "@/lib/subscription-blob";
 import { listAllSubscriptions, receivesDigest, type StoredSubscription } from "@/lib/subscription-store";
-import { alertsSecret } from "@/lib/subscription-token";
 import { chatConfig } from "@/lib/chat-config";
 import { readChatTotals, type ChatTotals } from "@/lib/chat-usage";
 import { readChatTopics, type TopicsSummary } from "@/lib/chat-topics";
@@ -22,11 +21,14 @@ import { Card, ColumnSeries, SectionTitle, StatTile } from "../charts";
 import { DataTable } from "../data-table";
 import { DataError, PAGE_STACK, PageHeader, Quiet } from "../page-header";
 import { StatusNote } from "../ui";
+import { ContactInbox } from "./contact-inbox";
+import { adminGate } from "./gate";
 
 /**
  * The operator's view of reader accounts: who signed up, when, and what each
  * one follows and gets emailed. Read straight from the account store on
- * every request.
+ * every request. Above them, the contact inbox: what readers sent through
+ * /contact and whether it has been dealt with (./contact-inbox.tsx).
  *
  * Rendered from the session cookie, so — like `/account` — it is left out of
  * the CDN page cache (`PAGE_SOURCE` in lib/cache-policy.ts) and Next sends
@@ -46,22 +48,12 @@ export const metadata: Metadata = pageMetadata({
 
 const WEEKS = 12;
 
-type Gate =
-  | { state: "unconfigured" }
-  | { state: "signed_out" }
-  | { state: "refused"; email: string }
-  | { state: "admin"; email: string };
-
-async function gate(): Promise<Gate> {
-  const secret = alertsSecret();
-  if (!secret || !subscriptionBackend()) return { state: "unconfigured" };
-  const session = readSession((await cookies()).get(SESSION_COOKIE)?.value, secret);
-  if (!session) return { state: "signed_out" };
-  return isAdminEmail(session.email) ? { state: "admin", email: session.email } : { state: "refused", email: session.email };
-}
-
-export default async function AdminPage() {
-  const g = await gate();
+export default async function AdminPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ inbox?: string | string[]; q?: string | string[] }>;
+}) {
+  const g = await adminGate();
   const header = (
     <PageHeader eyebrow="Admin" title="Accounts" subtitle="Who signed up, and what each account follows and gets by email." />
   );
@@ -119,6 +111,9 @@ export default async function AdminPage() {
   const topicNames = topics
     ? await getFollowNames(topics.members.map(([id]) => id), []).catch(() => ({ members: new Map<string, string>() }))
     : { members: new Map<string, string>() };
+  const params = await searchParams;
+  const inboxFilter = parseMessageFilter(params.inbox);
+  const inboxQuery = (typeof params.q === "string" ? params.q : "").trim().slice(0, 200);
 
   return (
     <div className={PAGE_STACK}>
@@ -145,6 +140,8 @@ export default async function AdminPage() {
           </div>
         </div>
       </PageHeader>
+
+      <ContactInbox filter={inboxFilter} query={inboxQuery} />
 
       <section aria-labelledby="reply-scout-title" id="reply-scout" className="scroll-mt-24">
         <SectionTitle right={<span>found daily, also in Telegram · you post them yourself</span>}>
