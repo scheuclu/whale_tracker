@@ -39,6 +39,9 @@ export function hasDigestMatches(m: DigestMatches): boolean {
   return m.congressTrades.length > 0 || m.insiderTrades.length > 0 || m.clusterAlerts.length > 0;
 }
 
+/** SQLite's "no limit": the digest's window bounds the read, never a row count. */
+const ALL_ROWS = -1;
+
 /** How far back a filing's own date may lie and still be news to the digest's ingest clock. */
 export const DIGEST_FILING_AGE_DAYS = 14;
 
@@ -120,18 +123,23 @@ export async function matchSubscriberDigest(
 
   // Newest filings first, per followed item: the digest is about what was
   // disclosed since the last one, and a late filing carries an old trade date.
-  // The Congress feed (the front page's box) is every congressional filing,
-  // so it reads the newest rows unfiltered; one catch-up filing can carry
-  // hundreds of rows, hence the larger read (the email lists the first 20
-  // and counts the rest).
+  // The query reads the digest's own window and every row in it (the email
+  // lists the first 20 and counts the rest). It used to read the newest 1,000
+  // rows (60 for a watchlist) and cut the window out of those: McBath's
+  // 3,013-row filing of 2026-12-22 filled both, and every other member's
+  // filing of those days went missing from the digest without a word.
+  const congressWindow = {
+    order: "filed" as const,
+    limit: ALL_ROWS,
+    ...(seen ? { docIds: [...seen.congress] } : { filedFrom: sinceDate }),
+  };
   const [rawCongress, insiderLists, rawAlerts] = await Promise.all([
     sub.congressFeed
-      ? getTransactions({ order: "filed", limit: 1000 }).catch(() => [] as TransactionRow[])
+      ? getTransactions(congressWindow).catch(() => [] as TransactionRow[])
       : hasWatch
       ? getTransactions({
           watch: { members: sub.members, tickers: sub.tickers },
-          order: "filed",
-          limit: 60,
+          ...congressWindow,
         }).catch(() => [] as TransactionRow[])
       : Promise.resolve([] as TransactionRow[]),
     Promise.all([

@@ -63,6 +63,20 @@ describe("email-digest", () => {
     assert.equal(DATED_DEC_3(after.congressTrades), 0);
   });
 
+  it("one enormous filing does not push the others out of the digest", async () => {
+    // McBath's 3,013 rows and seven other filings, among them Boozman's three and
+    // Hern's, were indexed in the day and a half after this stamp.
+    const since = ["2026-12-22", "2026-12-22T13:00:00Z"] as const;
+    const has = (rows: { member_name: string }[], surname: string) => rows.some((r) => r.member_name.endsWith(surname));
+    const feed = await matchSubscriberDigest(FEED, ...since);
+    const followed = await matchSubscriberDigest({ members: [], tickers: ["AAPL", "MSFT", "NVDA"], clusters: false }, ...since);
+    const byDate = await matchSubscriberDigest(FEED, "2026-12-20");
+    for (const [what, m] of Object.entries({ feed, followed, byDate })) {
+      for (const surname of ["McBath", "Boozman", "Hern"]) assert.ok(has(m.congressTrades, surname), `${what}: ${surname}`);
+    }
+    assert.ok(feed.congressTrades.filter((r) => r.member_name.endsWith("McBath")).length > 3000, "every row is counted");
+  });
+
   it("the watermark is the newest stamp the data holds", async () => {
     const w = await digestWatermark();
     assert.match(w ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
