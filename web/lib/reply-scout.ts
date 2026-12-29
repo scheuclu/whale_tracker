@@ -26,6 +26,8 @@ import type { SubscriptionBlobBackend } from "./subscription-store";
  *   back). Written by the run and by /admin, under the ETag.
  * - `reply-scout/runs/<at>.json`: one per run, its suggestions and what it
  *   read; the last `KEEP_RUNS` are kept. /admin marks a suggestion dismissed.
+ * - `reply-scout/authors.json`: the authors of posts it read, so a profile
+ *   is paid for once in `AUTHOR_KEEP_DAYS`, not once a day.
  *
  * Everything stored is public on X (posts, handles, follower counts) and
  * nothing is about the site's readers. The CI log is public (the repository
@@ -35,6 +37,16 @@ import type { SubscriptionBlobBackend } from "./subscription-store";
 export const SCOUT_PREFIX = "reply-scout/";
 export const ACCOUNTS_PATH = `${SCOUT_PREFIX}accounts.json`;
 export const RUNS_PREFIX = `${SCOUT_PREFIX}runs/`;
+export const AUTHORS_PATH = `${SCOUT_PREFIX}authors.json`;
+/**
+ * How long a looked-up author is used before X is asked again. X bills a
+ * profile $0.01, twice a post, and the same accounts write most of what the
+ * scout reads: from 2026-12-17 to 27 profiles were 63% of its X cost. A
+ * follower count a month old still says whether an account is popular.
+ */
+export const AUTHOR_KEEP_DAYS = 30;
+/** The remembered authors stop growing here; the longest known go first. */
+export const MAX_KNOWN_AUTHORS = 3_000;
 /** About ten days of runs at one a day. */
 export const KEEP_RUNS = 10;
 /**
@@ -101,6 +113,9 @@ export type ScoutAuthor = {
   protected: boolean;
 };
 
+/** An author as X last described them, and when. */
+export type KnownAuthor = ScoutAuthor & { at: string };
+
 export type ScoutPost = {
   id: string;
   text: string;
@@ -153,6 +168,7 @@ export type ScoutRun = {
   /** The model that picked and wrote, or null for a data-only run (no key). */
   model: string | null;
   postsRead: number;
+  /** Author profiles X was asked for (and billed); remembered ones are not in it. */
   usersRead: number;
   modelTokens: { input: number; output: number } | null;
   estCostUsd: number;
@@ -267,6 +283,49 @@ export function updateAccounts(
   mutate: (s: ScoutAccounts) => ScoutAccounts
 ): Promise<ScoutAccounts> {
   return update(backend, ACCOUNTS_PATH, parseAccounts, mutate);
+}
+
+export function parseKnownAuthors(body: string | undefined): KnownAuthor[] {
+  if (!body) return [];
+  try {
+    const r = JSON.parse(body) as { authors?: unknown };
+    const out = new Map<string, KnownAuthor>();
+    for (const raw of Array.isArray(r?.authors) ? r.authors : []) {
+      const o = (raw ?? {}) as Record<string, unknown>;
+      const id = str(o.id);
+      const username = normUsername(str(o.username) ?? "");
+      const followers = num(o.followers);
+      const at = str(o.at);
+      if (!id || !username || followers === null || !at || !Number.isFinite(Date.parse(at))) continue;
+      out.set(id, { id, username, name: str(o.name) ?? username, followers, description: str(o.description) ?? "", protected: o.protected === true, at });
+    }
+    return [...out.values()];
+  } catch {
+    return [];
+  }
+}
+
+/** The remembered authors still recent enough to use. */
+export async function readKnownAuthors(backend: SubscriptionBlobBackend, now: Date): Promise<KnownAuthor[]> {
+  const oldest = now.getTime() - AUTHOR_KEEP_DAYS * 86_400_000;
+  return parseKnownAuthors((await backend.readByPath(AUTHORS_PATH))?.body).filter((a) => Date.parse(a.at) > oldest);
+}
+
+/** Adds the authors a run looked up, and drops the ones past `AUTHOR_KEEP_DAYS`. */
+export async function rememberAuthors(backend: SubscriptionBlobBackend, authors: ScoutAuthor[], now: Date): Promise<void> {
+  const oldest = now.getTime() - AUTHOR_KEEP_DAYS * 86_400_000;
+  const at = now.toISOString();
+  await update(
+    backend,
+    AUTHORS_PATH,
+    (body) => ({ v: 1, authors: parseKnownAuthors(body) }),
+    (known) => {
+      const fresh = new Set(authors.map((a) => a.id));
+      const kept = known.authors.filter((a) => !fresh.has(a.id) && Date.parse(a.at) > oldest);
+      const next = [...authors.map((a) => ({ ...a, at })), ...kept].sort((a, b) => b.at.localeCompare(a.at));
+      return { v: 1, authors: next.slice(0, MAX_KNOWN_AUTHORS) };
+    }
+  );
 }
 
 /** The run files, newest first. */
@@ -419,9 +478,9 @@ export function due(lastRunAt: string | null, now: Date, minHours = MIN_HOURS_BE
 
 /* ----------------------------------------------------- X search, queries */
 
-/** One page of `GET /2/tweets/search/recent` with `expansions=author_id`, read defensively. */
-export function parseSearch(body: unknown, source: string): { posts: ScoutPost[]; authors: ScoutAuthor[] } {
-  const b = (body ?? {}) as { data?: unknown; includes?: { users?: unknown } };
+/** One page of `GET /2/tweets/search/recent`, read defensively. Posts carry their author's id only. */
+export function parseSearch(body: unknown, source: string): ScoutPost[] {
+  const b = (body ?? {}) as { data?: unknown };
   const posts: ScoutPost[] = [];
   for (const raw of Array.isArray(b.data) ? b.data : []) {
     const p = raw as Record<string, unknown>;
@@ -446,8 +505,14 @@ export function parseSearch(body: unknown, source: string): { posts: ScoutPost[]
       source,
     });
   }
+  return posts;
+}
+
+/** The authors in a `GET /2/users` response, read defensively; an id X no longer has is not in it. */
+export function parseUsers(body: unknown): ScoutAuthor[] {
+  const b = (body ?? {}) as { data?: unknown };
   const authors: ScoutAuthor[] = [];
-  for (const raw of Array.isArray(b.includes?.users) ? (b.includes!.users as unknown[]) : []) {
+  for (const raw of Array.isArray(b.data) ? b.data : []) {
     const u = raw as Record<string, unknown>;
     const id = str(u.id);
     const username = normUsername(str(u.username) ?? "");
@@ -461,7 +526,7 @@ export function parseSearch(body: unknown, source: string): { posts: ScoutPost[]
       protected: u.protected === true,
     });
   }
-  return { posts, authors };
+  return authors;
 }
 
 export type ScoutQuery = { label: string; query: string; sort: "recency" | "relevancy" };
@@ -546,6 +611,20 @@ export function discoveryQueries(topics: ScoutTopics, minLikes: number): ScoutQu
 export type Candidate = { post: ScoutPost; author: ScoutAuthor; score: number; tracked: boolean };
 
 /**
+ * What a post says about itself: unseen, open to replies, in English, recent
+ * and not empty. Checked before its author is looked up, so no profile is
+ * paid for on a post that could not be suggested anyway.
+ */
+export function answerable(post: ScoutPost, opts: { now: Date; seen: Set<string>; maxAgeHours?: number }): boolean {
+  if (opts.seen.has(post.id)) return false;
+  if (post.replySettings && post.replySettings !== "everyone") return false;
+  if (post.lang && post.lang !== "en") return false;
+  const age = opts.now.getTime() - Date.parse(post.createdAt);
+  if (!Number.isFinite(age) || age > (opts.maxAgeHours ?? MAX_POST_AGE_HOURS) * 3_600_000 || age < -3_600_000) return false;
+  return post.text.trim() !== "";
+}
+
+/**
  * Which posts are worth the model's look: by a popular account (at least
  * `MIN_FOLLOWERS`, or put on the list by hand), unseen, not ours, open to
  * replies, recent, in English, at most two per author, the most engaged
@@ -564,7 +643,6 @@ export function pickCandidates(
     minFollowers?: number;
   }
 ): Candidate[] {
-  const maxAge = (opts.maxAgeHours ?? MAX_POST_AGE_HOURS) * 3_600_000;
   const perAuthor = opts.perAuthor ?? 2;
   const minFollowers = opts.minFollowers ?? MIN_FOLLOWERS;
   const byId = new Map<string, ScoutPost>();
@@ -573,12 +651,7 @@ export function pickCandidates(
   for (const post of byId.values()) {
     const author = authors.find((a) => a.id === post.authorId);
     if (!author || author.protected || same(author.username, OWN_USERNAME)) continue;
-    if (opts.seen.has(post.id)) continue;
-    if (post.replySettings && post.replySettings !== "everyone") continue;
-    if (post.lang && post.lang !== "en") continue;
-    const age = opts.now.getTime() - Date.parse(post.createdAt);
-    if (!Number.isFinite(age) || age > maxAge || age < -3_600_000) continue;
-    if (!post.text.trim()) continue;
+    if (!answerable(post, opts)) continue;
     const listed = opts.tracked.find((a) => (a.id && a.id === author.id) || same(a.username, author.username));
     const tracked = listed !== undefined;
     if (author.followers < minFollowers && listed?.addedBy !== "admin") continue;
@@ -601,6 +674,9 @@ export function pickCandidates(
 export function postUrl(username: string, id: string): string {
   return `https://x.com/${username}/status/${id}`;
 }
+
+/** The note of a run whose author lookup X refused. */
+export const LOOKUP_FAILED = /^Looking up \d+ authors? failed:/;
 
 /* ----------------------------------------------------- the daily Telegram */
 
@@ -631,6 +707,10 @@ export function telegramMessages(run: ScoutRun, adminUrl: string): string[] {
     return [`⚠️ <b>Reply scout, ${day}</b>: X refused the search, so there are no suggestions today.\n${html(refused)}`];
   }
   const n = run.suggestions.length;
+  const lookup = run.notes.find((x) => LOOKUP_FAILED.test(x));
+  if (!n && lookup) {
+    return [`⚠️ <b>Reply scout, ${day}</b>: read ${run.postsRead} posts but could not look up who wrote them, so there are no suggestions today.\n${html(lookup)}`];
+  }
   if (!n) {
     return [`🗨 <b>Reply scout, ${day}</b>: read ${run.postsRead} posts, none worth a reply today.`];
   }

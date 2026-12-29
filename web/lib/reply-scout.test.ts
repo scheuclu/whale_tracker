@@ -5,6 +5,8 @@ import { xLength } from "./reply-drafts.ts";
 import {
   ACCOUNTS_PATH,
   addAccount,
+  AUTHOR_KEEP_DAYS,
+  AUTHORS_PATH,
   applyVerdicts,
   checkReply,
   discoveryQueries,
@@ -17,11 +19,14 @@ import {
   normUsername,
   parseAccounts,
   parseSearch,
+  parseUsers,
   pickCandidates,
   QUERY_LIMIT,
   readAccounts,
+  readKnownAuthors,
   readRun,
   readScoutView,
+  rememberAuthors,
   removeAccount,
   setDismissed,
   telegramMessages,
@@ -35,7 +40,7 @@ import {
   type ScoutRun,
 } from "./reply-scout.ts";
 import { geminiScoutModel, parseScoutOutput, SCOUT_MAX_OUTPUT_TOKENS, SCOUT_MODEL, SCOUT_SYSTEM, scoutRequest, scoutUserPrompt, type ModelCandidate, type ScoutModel } from "./reply-scout-model.ts";
-import { readNothing, runScout, SearchStop, type SearchFn } from "./reply-scout-run.ts";
+import { readNothing, runScout, SearchStop, type LookupFn, type SearchFn } from "./reply-scout-run.ts";
 import { createMemorySubscriptionBackend } from "./subscription-store.ts";
 
 const NOW = new Date("2026-12-12T14:00:00Z");
@@ -168,16 +173,20 @@ test("a search page is read defensively, the long text preferred", () => {
         { id: "nope", text: "bad id", author_id: "7" },
         { id: "1867000000000000002", text: "no author" },
       ],
-      includes: { users: [{ id: "7", username: "someone", name: "Some One", public_metrics: { followers_count: 1234 } }, { id: "8", username: "bad handle" }] },
     },
     "q"
   );
-  assert.equal(page.posts.length, 1);
-  assert.equal(page.posts[0].text, "the whole long post");
-  assert.equal(page.posts[0].likes, 3);
-  assert.equal(page.posts[0].reposts, 0);
-  assert.deepEqual(page.authors.map((a) => [a.username, a.followers]), [["someone", 1234]]);
-  assert.deepEqual(parseSearch(null, "q"), { posts: [], authors: [] });
+  assert.equal(page.length, 1);
+  assert.equal(page[0].text, "the whole long post");
+  assert.equal(page[0].likes, 3);
+  assert.equal(page[0].reposts, 0);
+  assert.deepEqual(parseSearch(null, "q"), []);
+  const users = parseUsers({
+    data: [{ id: "7", username: "someone", name: "Some One", public_metrics: { followers_count: 1234 } }, { id: "8", username: "bad handle" }],
+    errors: [{ value: "9", title: "Not Found Error" }],
+  });
+  assert.deepEqual(users.map((a) => [a.username, a.followers]), [["someone", 1234]]);
+  assert.deepEqual(parseUsers(null), []);
 });
 
 test("candidates: unseen, not ours, open to replies, recent, English, two per author, most engaged first", () => {
@@ -346,15 +355,16 @@ function fixture(): unknown {
       { id: "1867000000000000202", text: "Anyone tracking members of Congress trading $MSFT?", author_id: "32", created_at: hoursAgo(8), lang: "en", reply_settings: "everyone", public_metrics: { like_count: 900, retweet_count: 100, reply_count: 80, quote_count: 10 } },
       { id: "1867000000000000203", text: "Unrelated: my lunch.", author_id: "33", created_at: hoursAgo(2), lang: "en", reply_settings: "everyone", public_metrics: { like_count: 5, retweet_count: 0, reply_count: 0, quote_count: 0 } },
     ],
-    includes: {
-      users: [
-        { id: "31", username: "example_big", name: "Example Big", description: "Markets", public_metrics: { followers_count: 250000 } },
-        { id: "32", username: "example_mid", name: "Example Mid", description: "Policy", public_metrics: { followers_count: 40000 } },
-        { id: "33", username: "example_small", name: "Example Small", description: "", public_metrics: { followers_count: 50 } },
-      ],
-    },
   };
 }
+
+const USERS = [
+  { id: "31", username: "example_big", name: "Example Big", description: "Markets", public_metrics: { followers_count: 250000 } },
+  { id: "32", username: "example_mid", name: "Example Mid", description: "Policy", public_metrics: { followers_count: 40000 } },
+  { id: "33", username: "example_small", name: "Example Small", description: "", public_metrics: { followers_count: 50 } },
+];
+/** X's `GET /2/users` over the fixture's authors. */
+const lookup: LookupFn = async (ids) => ({ data: USERS.filter((u) => ids.includes(u.id)) });
 
 /** Writes from the facts it is given: the first fact's first line for the first post, an invented figure for the second. */
 const fakeModel: ScoutModel = async (candidates: ModelCandidate[]) => {
@@ -386,7 +396,7 @@ test("a run reads within its budget, writes with the model, falls back to the da
     return asked.length === 1 ? fixture() : { data: [] };
   };
   const lines: string[] = [];
-  const r = await runScout({ backend, search, model: fakeModel, modelName: "gemini-3.8-flash", now: NOW, log: (l) => lines.push(l), maxPosts: 40 });
+  const r = await runScout({ backend, search, lookup, model: fakeModel, modelName: "gemini-3.8-flash", now: NOW, log: (l) => lines.push(l), maxPosts: 40 });
   assert.equal(r.skipped, null);
   const run = r.run!;
   assert.equal(asked[0].label, "accounts 1", "the listed accounts first");
@@ -413,9 +423,9 @@ test("a run reads within its budget, writes with the model, falls back to the da
   assert.ok(lines.every((l) => !/example_|Pelosi/.test(l)), "the log has counts, not handles or posts");
 
   // Not due again for 12 hours; forced, it does not suggest the same posts twice.
-  assert.match((await runScout({ backend, search, model: fakeModel, modelName: "m", now: NOW, log: () => {} })).skipped ?? "", /last run/);
+  assert.match((await runScout({ backend, search, lookup, model: fakeModel, modelName: "m", now: NOW, log: () => {} })).skipped ?? "", /last run/);
   asked.length = 0;
-  const again = await runScout({ backend, search, model: fakeModel, modelName: "m", now: new Date(NOW.getTime() + 60_000), log: () => {}, force: true });
+  const again = await runScout({ backend, search, lookup, model: fakeModel, modelName: "m", now: new Date(NOW.getTime() + 60_000), log: () => {}, force: true });
   assert.ok(!again.run!.suggestions.some((s) => run.suggestions.some((x) => x.postId === s.postId)));
 });
 
@@ -432,7 +442,7 @@ test("a run whose account list cannot be updated is still stored, with a note", 
     },
   };
   const lines: string[] = [];
-  const r = await runScout({ backend, search: async () => fixture(), model: fakeModel, modelName: "m", now: NOW, log: (l) => lines.push(l) });
+  const r = await runScout({ backend, search: async () => fixture(), lookup, model: fakeModel, modelName: "m", now: NOW, log: (l) => lines.push(l) });
   assert.ok(r.pathname, "the run is stored");
   assert.equal(r.run!.suggestions.length, 2);
   assert.deepEqual(r.run!.accountsAdded, [], "no one is claimed as added");
@@ -460,7 +470,7 @@ test("without a model the data drafts stand, a refused search stops the others, 
     if (calls === 2) throw new SearchStop("HTTP 402");
     return fixture();
   };
-  const r = await runScout({ backend, search, model: null, modelName: null, now: NOW, log: () => {}, dryRun: true });
+  const r = await runScout({ backend, search, lookup, model: null, modelName: null, now: NOW, log: () => {}, dryRun: true });
   assert.equal(calls, 2, "nothing after the refusal");
   assert.ok(r.run!.notes.some((n) => /HTTP 402/.test(n)));
   assert.ok(r.run!.notes.some((n) => /No model key/.test(n)));
@@ -471,7 +481,7 @@ test("without a model the data drafts stand, a refused search stops the others, 
   assert.deepEqual(r.run!.accountsAdded, [], "no model, no new accounts");
   assert.equal(r.pathname, null);
   assert.deepEqual(await listRuns(backend), [], "a dry run writes no run");
-  const dry = await runScout({ backend, search: async () => fixture(), model: fakeModel, modelName: "m", now: NOW, log: () => {}, dryRun: true });
+  const dry = await runScout({ backend, search: async () => fixture(), lookup, model: fakeModel, modelName: "m", now: NOW, log: () => {}, dryRun: true });
   assert.deepEqual(dry.run!.accountsAdded, ["example_big"], "a dry run says whom it would add");
   assert.equal(await backend.readByPath(ACCOUNTS_PATH), null, "and adds no one");
   assert.equal(await backend.readByPath(ACCOUNTS_PATH), null, "nor the list");
@@ -485,6 +495,7 @@ test("a run X refused before reading anything moves neither the wait nor the sea
     search: async () => {
       throw new SearchStop("HTTP 402");
     },
+    lookup,
     model: null,
     modelName: null,
     now: NOW,
@@ -501,6 +512,7 @@ test("a run X refused before reading anything moves neither the wait nor the sea
       starts.push(o.startTime);
       return fixture();
     },
+    lookup,
     model: null,
     modelName: null,
     now: later,
@@ -511,7 +523,78 @@ test("a run X refused before reading anything moves neither the wait nor the sea
   const window = later.getTime() - Date.parse(starts[0]);
   assert.ok(window >= 47 * 3_600_000, `searched ${window / 3_600_000} h back, not since the refused run`);
   assert.ok(!readNothing(r.run!));
-  assert.match((await runScout({ backend, search: async () => fixture(), model: null, modelName: null, now: later, log: () => {} })).skipped ?? "", /last run/);
+  assert.match((await runScout({ backend, search: async () => fixture(), lookup, model: null, modelName: null, now: later, log: () => {} })).skipped ?? "", /last run/);
+});
+
+test("an author is looked up once a month, and never for a post that could not be answered", async () => {
+  process.env.NEXT_PUBLIC_SITE_URL ??= "https://www.fatcatwatch.com";
+  const backend = createMemorySubscriptionBackend();
+  const asked: string[][] = [];
+  const counting: LookupFn = async (ids) => {
+    asked.push(ids);
+    return lookup(ids);
+  };
+  // Post 203 (author 33) cannot be replied to: nobody is asked who wrote it.
+  const page = (at: Date) => {
+    const f = fixture() as { data: Record<string, unknown>[] };
+    const created_at = new Date(at.getTime() - 3_600_000).toISOString();
+    return { data: f.data.map((p) => ({ ...p, created_at, ...(p.author_id === "33" ? { reply_settings: "following" } : {}) })) };
+  };
+  const run = (at: Date, extra: { dryRun?: boolean } = {}) =>
+    runScout({ backend, search: async () => page(at), lookup: counting, model: null, modelName: null, now: at, log: () => {}, force: true, ...extra });
+
+  await run(NOW, { dryRun: true });
+  assert.equal(await backend.readByPath(AUTHORS_PATH), null, "a dry run remembers no one");
+  asked.length = 0;
+
+  const first = await run(NOW);
+  assert.deepEqual(asked, [["31", "32"]], "one request for both");
+  assert.equal(first.run!.usersRead, 2);
+  assert.equal(first.run!.estCostUsd, estimateCost(3, 2, null));
+  assert.equal(first.run!.suggestions.length, 2);
+  assert.deepEqual((await readKnownAuthors(backend, NOW)).map((a) => a.id).sort(), ["31", "32"]);
+  // So the next run has the same posts to suggest.
+  for (const p of await listRuns(backend)) await backend.del(p);
+
+  asked.length = 0;
+  const nextDay = new Date(NOW.getTime() + 86_400_000);
+  const second = await run(nextDay);
+  assert.deepEqual(asked, [], "both are remembered");
+  assert.equal(second.run!.usersRead, 0);
+  assert.deepEqual(
+    second.run!.suggestions.map((s) => s.author),
+    first.run!.suggestions.map((s) => s.author),
+    "the same authors, from memory"
+  );
+  for (const p of await listRuns(backend)) await backend.del(p);
+
+  const later = new Date(NOW.getTime() + (AUTHOR_KEEP_DAYS + 1) * 86_400_000);
+  assert.deepEqual(await readKnownAuthors(backend, later), []);
+  await run(later);
+  assert.deepEqual(asked, [["31", "32"]], "a month on, X is asked again");
+});
+
+test("a refused author lookup keeps the remembered authors' posts, and with none of them is not the last run", async () => {
+  process.env.NEXT_PUBLIC_SITE_URL ??= "https://www.fatcatwatch.com";
+  const refuse: LookupFn = async () => {
+    throw new SearchStop("HTTP 402");
+  };
+  const search: SearchFn = async () => fixture();
+  const base = { search, model: null, modelName: null, log: () => {} };
+
+  const backend = createMemorySubscriptionBackend();
+  const nobody = await runScout({ ...base, backend, lookup: refuse, now: NOW });
+  assert.equal(nobody.run!.suggestions.length, 0);
+  assert.equal(nobody.run!.usersRead, 0);
+  assert.ok(readNothing(nobody.run!), "the next run neither waits for it nor starts from it");
+  const [message] = telegramMessages(nobody.run!, "https://x/admin");
+  assert.match(message, /could not look up who wrote them/);
+  assert.match(message, /Looking up 3 authors failed: HTTP 402/);
+
+  await rememberAuthors(backend, [author("31", "example_big", 250_000)], NOW);
+  const some = await runScout({ ...base, backend, lookup: refuse, now: NOW });
+  assert.deepEqual(some.run!.suggestions.map((s) => s.author.username), ["example_big"]);
+  assert.ok(!readNothing(some.run!));
 });
 
 test("the model has room to think through a full batch", () => {

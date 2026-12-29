@@ -9,7 +9,8 @@
  *   --verbose       print the suggestions in full (never in CI: its log is public)
  *   --max-posts N   posts read at most (default 40; X bills each)
  *   --min-likes N   the topic searches' min_likes (default 25)
- *   --fixture F     answer every search with the X response in file F (no X call)
+ *   --fixture F     answer every search with the X response in file F (no X call):
+ *                   its `data` are the posts, its `includes.users` the authors
  *   --no-model      skip the model even with a key (the data drafts only)
  *
  * Env: X_API_KEY / X_API_SECRET (app-only bearer token for search),
@@ -23,11 +24,12 @@
 import { readFileSync } from "node:fs";
 import { telegramMessages, type ScoutQuery } from "../lib/reply-scout";
 import { geminiScoutModel, SCOUT_MODEL } from "../lib/reply-scout-model";
-import { DEFAULT_MAX_POSTS, DEFAULT_MIN_LIKES, runScout, SearchStop, type SearchFn } from "../lib/reply-scout-run";
+import { DEFAULT_MAX_POSTS, DEFAULT_MIN_LIKES, runScout, SearchStop, type LookupFn, type SearchFn } from "../lib/reply-scout-run";
 import { siteUrl } from "../lib/site";
 import { vercelSubscriptionBackend } from "../lib/subscription-blob";
 
 const SEARCH_URL = "https://api.x.com/2/tweets/search/recent";
+const USERS_URL = "https://api.x.com/2/users";
 const TOKEN_URL = "https://api.x.com/oauth2/token";
 const UA = "FatCatWatch-reply-scout/1.0";
 
@@ -94,10 +96,20 @@ async function bearer(key: string, secret: string): Promise<string> {
 }
 
 /**
- * One page of recent search. An error names the status and X's title only:
- * its detail can quote the query, which holds the listed handles, and the
- * CI log is public.
+ * One GET. An error names the status and X's title only: its detail can
+ * quote the query, which holds the listed handles, and the CI log is public.
  */
+async function xGet(token: string, url: string, params: URLSearchParams): Promise<unknown> {
+  const res = await fetch(`${url}?${params}`, { headers: { Authorization: `Bearer ${token}`, "User-Agent": UA } });
+  if ([401, 402, 403, 429].includes(res.status)) throw new SearchStop(`HTTP ${res.status}`);
+  if (!res.ok) {
+    const b = (await res.json().catch(() => null)) as { title?: unknown } | null;
+    throw new Error(`HTTP ${res.status}${typeof b?.title === "string" ? ` (${b.title.slice(0, 80)})` : ""}`);
+  }
+  return res.json();
+}
+
+/** One page of recent search: the posts only. Their authors would come back with `expansions`, all of them, every time. */
 function xSearch(token: string): SearchFn {
   return async (q: ScoutQuery, { maxResults, startTime }) => {
     const params = new URLSearchParams({
@@ -106,17 +118,15 @@ function xSearch(token: string): SearchFn {
       start_time: startTime,
       sort_order: q.sort,
       "tweet.fields": "created_at,public_metrics,lang,reply_settings,author_id,note_tweet",
-      expansions: "author_id",
-      "user.fields": "username,name,public_metrics,description,protected",
     });
-    const res = await fetch(`${SEARCH_URL}?${params}`, { headers: { Authorization: `Bearer ${token}`, "User-Agent": UA } });
-    if ([401, 402, 403, 429].includes(res.status)) throw new SearchStop(`HTTP ${res.status}`);
-    if (!res.ok) {
-      const b = (await res.json().catch(() => null)) as { title?: unknown } | null;
-      throw new Error(`HTTP ${res.status}${typeof b?.title === "string" ? ` (${b.title.slice(0, 80)})` : ""}`);
-    }
-    return res.json();
+    return xGet(token, SEARCH_URL, params);
   };
+}
+
+/** The profiles of the authors the scout does not remember. */
+function xLookup(token: string): LookupFn {
+  return (ids) =>
+    xGet(token, USERS_URL, new URLSearchParams({ ids: ids.join(","), "user.fields": "username,name,public_metrics,description,protected" }));
 }
 
 async function telegram(text: string): Promise<boolean> {
@@ -143,14 +153,18 @@ async function main() {
   }
 
   let search: SearchFn;
+  let lookup: LookupFn;
   if (f.fixture) {
-    const fixture = JSON.parse(readFileSync(f.fixture, "utf8")) as unknown;
+    const fixture = JSON.parse(readFileSync(f.fixture, "utf8")) as { includes?: { users?: { id?: string }[] } };
     search = async () => fixture;
+    lookup = async (ids) => ({ data: (fixture.includes?.users ?? []).filter((u) => u.id && ids.includes(u.id)) });
   } else {
     const key = env("X_API_KEY");
     const secret = env("X_API_SECRET");
     if (!key || !secret) throw new Error("X_API_KEY / X_API_SECRET are not set.");
-    search = xSearch(await bearer(key, secret));
+    const token = await bearer(key, secret);
+    search = xSearch(token);
+    lookup = xLookup(token);
   }
 
   const geminiKey = env("GEMINI_API_KEY");
@@ -160,6 +174,7 @@ async function main() {
   const result = await runScout({
     backend: blob ? vercelSubscriptionBackend : null,
     search,
+    lookup,
     model: useModel ? geminiScoutModel({ apiKey: geminiKey! }) : null,
     modelName: useModel ? SCOUT_MODEL : null,
     now: new Date(),
