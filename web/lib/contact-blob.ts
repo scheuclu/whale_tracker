@@ -2,7 +2,7 @@ import { BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
 
 import { contactIpSalt } from "./contact-ip";
 import { createMemoryContactBackend, type BlobBackend, type ListedBlob } from "./contact-store";
-import { blobStoreConfigured, memoryStoreEnabled } from "./subscription-blob";
+import { blobStoreConfigured, memoryStoreEnabled, vercelSubscriptionBackend } from "./subscription-blob";
 
 /**
  * The contact store on the site's **private** Vercel Blob store: the one
@@ -51,12 +51,15 @@ export const vercelBlobBackend: BlobBackend = {
   },
 
   async read(blob) {
-    // useCache: false — a read right after a write must see that write, and a
-    // triage edit must start from the current ETag.
+    // useCache: false — a read right after a write must see that write.
     const res = await get(blob.url, { access: ACCESS, useCache: false });
     if (!res || res.statusCode !== 200) return null;
-    return { body: await new Response(res.stream).text(), etag: res.blob.etag };
+    return { body: await new Response(res.stream).text() };
   },
+
+  // The accounts' own read-modify-write read: its ETag comes from head(),
+  // the value ifMatch is compared with, not from the download response.
+  readForUpdate: (pathname) => vercelSubscriptionBackend.readByPath(pathname),
 
   async create(pathname, body) {
     await put(pathname, body, {

@@ -38,6 +38,10 @@ function memoryBackend() {
     },
     async read(b) {
       const hit = blobs.get(b.pathname);
+      return hit ? { body: hit.body } : null;
+    },
+    async readForUpdate(p) {
+      const hit = blobs.get(p);
       return hit ? { body: hit.body, etag: String(hit.etag) } : null;
     },
     async create(p, body) {
@@ -241,7 +245,7 @@ test("the e2e memory store behaves like the real one: create-only, ETag-conditio
   const m = await saveContactMessage(be, msg(), at("2026-10-22T10:00:00Z"));
   await assert.rejects(be.create(messagePathname(m), "{}"), /exists/);
   const [blob] = await be.list("contact/");
-  const first = await be.read(blob);
+  const first = await be.readForUpdate(blob.pathname);
   assert.equal(await be.replace(blob.pathname, first!.body, first!.etag), "ok");
   assert.equal(await be.replace(blob.pathname, first!.body, first!.etag), "conflict", "a stale ETag is refused");
   await setMessageHandled(be, m.id, true);

@@ -1228,7 +1228,8 @@ parser stays faithful to the PDF and the UI flags the row rather than
   (`web/lib/contact-store.ts` behind the `BlobBackend` interface; the
   `@vercel/blob` adapter is `contact-blob.ts`). Never in
   `data/trades.sqlite3`, which the dashboard only reads. Every call is
-  `access: "private"`; triage edits are conditional writes on the ETag.
+  `access: "private"`; triage edits are conditional writes on the ETag,
+  read through the accounts' `readByPath` (the ETag from `head()`).
 - **Rate limit: 5 an hour per sender**, counted by listing the sender's own
   prefix. The sender is an HMAC of the forwarded IP keyed with
   `ALERTS_SECRET` (`alertsSecret`, prefix `contact-ip:v1:`); the address

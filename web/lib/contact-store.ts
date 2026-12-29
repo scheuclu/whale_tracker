@@ -57,12 +57,14 @@ export interface ListedBlob {
   url: string;
 }
 
-/** The five operations the store needs. lib/contact-blob.ts implements them on @vercel/blob. */
+/** The operations the store needs. lib/contact-blob.ts implements them on @vercel/blob. */
 export interface BlobBackend {
   /** Every blob under `prefix`, in no particular order. */
   list(prefix: string): Promise<ListedBlob[]>;
-  /** The current body and ETag, bypassing any cache; null if gone. */
-  read(blob: ListedBlob): Promise<{ body: string; etag: string } | null>;
+  /** The current body, bypassing any cache; null if gone. For showing a message, not for editing it. */
+  read(blob: ListedBlob): Promise<{ body: string } | null>;
+  /** The current body and the ETag `replace` compares: where every edit starts. Null if gone. */
+  readForUpdate(pathname: string): Promise<{ body: string; etag: string } | null>;
   /** Write a new blob; fails if the pathname exists. */
   create(pathname: string, body: string): Promise<void>;
   /** Overwrite only if the ETag still matches; "conflict" if someone wrote in between. */
@@ -264,7 +266,7 @@ export async function setMessageHandled(backend: BlobBackend, id: string, handle
   const blob = (await backend.list(PREFIX)).find((b) => parsePathname(b.pathname)?.id === id);
   if (!blob) throw new Error("No such message");
   for (let attempt = 0; attempt < 3; attempt++) {
-    const current = await backend.read(blob);
+    const current = await backend.readForUpdate(blob.pathname);
     const stored = current ? parseStored(current.body) : null;
     if (!current || !stored) throw new Error("Message could not be read");
     if ((stored.handledAt !== null) === handled) return;
@@ -294,6 +296,10 @@ export function createMemoryContactBackend(): BlobBackend {
     },
     async read(blob) {
       const hit = map.get(blob.pathname);
+      return hit ? { body: hit.body } : null;
+    },
+    async readForUpdate(pathname) {
+      const hit = map.get(pathname);
       return hit ? { body: hit.body, etag: `v${hit.rev}` } : null;
     },
     async create(pathname, body) {
