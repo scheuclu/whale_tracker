@@ -164,7 +164,7 @@ function insiderTrade(t: OverlayInsiderRow): LaneTrade | null {
     .join(", ");
   const priced = t.implausible !== 1 && t.amount_exact_cents != null && t.amount_exact_cents > 0;
   const amount = t.implausible === 1
-    ? "as-filed value implausible, counted nowhere"
+    ? "price as filed looks mistyped, counted nowhere"
     : priced
       ? `${usd(t.amount_exact_cents)} (shares × reported price)`
       : "no price filed";

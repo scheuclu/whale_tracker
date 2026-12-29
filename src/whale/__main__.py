@@ -104,7 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     p_bfi.add_argument("--recompute-late", action="store_true",
                        help="only rebuild the derived late flag, then exit")
     p_bfi.add_argument("--recompute-implausible", action="store_true",
-                       help="only re-judge the derived implausible-value flag, then exit")
+                       help="only re-judge the derived implausible-value flag (beyond belief, "
+                            "against the issuer's other filings, and a price the filing's "
+                            "own rows contradict) on every stored row, then exit")
 
     p_classify = sub.add_parser(
         "classify-issuers",
