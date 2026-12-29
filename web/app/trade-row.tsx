@@ -6,9 +6,13 @@
  * separated by hairlines inset from the tile's edge.
  *
  *
- *   ≥640px   date | action | ticker or member | bracket + range | asset, tags | delay · filing
- *   <640px   action | ticker or member | bracket + range
+ *   ≥1024px  date | action | ticker or member | bracket + range | asset, tags | delay · filing
+ *   <1024px  action | ticker or member | bracket + range
  *            asset, tags                          date · delay · filing
+ *
+ * One line only from 1024px: its fixed columns, gaps and meta take ~600px,
+ * so below that the asset cell collapsed and its tags ran under the delay
+ * and filing link (at 640px it had no width at all).
  *
  * Also the cells the feed shares (`TickerCell`, `TradeDelay`, `AssetName`).
  */
@@ -157,17 +161,17 @@ export function TradeRow({
       id={anchor ? filingAnchor(r.doc_id) : undefined}
       data-filing={r.doc_id}
       className={cn(
-        "grid items-center gap-x-3 gap-y-1 rounded-[10px] px-2 py-2.5 transition-colors duration-(--dur-fast) hover:bg-foreground/[0.04] focus-within:bg-foreground/[0.04] sm:min-h-11 sm:py-2",
+        "grid items-center gap-x-3 gap-y-1 rounded-[10px] px-2 py-2.5 transition-colors duration-(--dur-fast) hover:bg-foreground/[0.04] focus-within:bg-foreground/[0.04] lg:min-h-11 lg:py-2",
         "grid-cols-[auto_minmax(0,1fr)_auto] [grid-template-areas:'act_subj_amt'_'detail_detail_meta']",
         subject === "asset"
-          ? "sm:grid-cols-[5.75rem_6.5rem_5.5rem_11rem_minmax(0,1fr)_auto]"
-          : "sm:grid-cols-[5.75rem_6.5rem_minmax(0,17rem)_11rem_minmax(0,1fr)_auto]",
-        "sm:[grid-template-areas:'date_act_subj_amt_detail_meta']"
+          ? "lg:grid-cols-[5.75rem_6.5rem_5.5rem_11rem_minmax(0,1fr)_auto]"
+          : "lg:grid-cols-[5.75rem_6.5rem_minmax(0,17rem)_11rem_minmax(0,1fr)_auto]",
+        "lg:[grid-template-areas:'date_act_subj_amt_detail_meta']"
       )}
     >
       <span
         className={cn(
-          "tabular hidden text-[13px] text-muted-foreground [grid-area:date] sm:block",
+          "tabular hidden text-[13px] text-muted-foreground [grid-area:date] lg:block",
           r.transcribed && "underline decoration-border-strong decoration-dashed underline-offset-[3px]"
         )}
         title={r.transcribed ? `${r.tx_date ?? "no date"} — ${UNVERIFIED_DATE_TITLE}` : r.tx_date ?? undefined}
@@ -179,11 +183,7 @@ export function TradeRow({
       </span>
       <span className="flex min-w-0 items-center gap-2 [grid-area:subj]">
         {subject === "asset" ? (
-          <>
-            <TickerCell ticker={r.ticker} type={r.asset_type} />
-            {/* On a phone the date rides the first line, leaving the second to the asset name. */}
-            <span className="tabular truncate text-[12px] text-muted-foreground sm:hidden">{traded}</span>
-          </>
+          <TickerCell ticker={r.ticker} type={r.asset_type} />
         ) : (
           <>
             <MemberAvatar name={r.member_name} bioguideId={r.bioguide_id} size="sm" />
@@ -201,13 +201,13 @@ export function TradeRow({
         )}
       </span>
       <BracketAmount
-        className="justify-self-end [grid-area:amt] sm:justify-self-start"
+        className="justify-self-end [grid-area:amt] lg:justify-self-start"
         min={r.amount_min_cents}
         max={r.amount_max_cents}
         exact={r.amount_exact_cents}
         transcribed={r.transcribed}
       />
-      <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-[14px] [grid-area:detail] sm:flex-nowrap">
+      <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-[14px] [grid-area:detail] lg:flex-nowrap">
         {subject === "asset" ? <AssetName name={r.asset_name} ticker={r.ticker} /> : null}
         {/* The chips wrap inside their cell rather than run under the delay
             and filing link: an option row carries three of them. Beside an
@@ -215,7 +215,7 @@ export function TradeRow({
         <span
           className={cn(
             "flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden",
-            subject === "asset" && "sm:max-w-[85%] sm:shrink-0"
+            subject === "asset" && "lg:max-w-[85%] lg:shrink-0"
           )}
         >
           <OptionBadge kind={r.option_kind} strikeCents={r.strike_cents} expiry={r.expiry} />
@@ -224,14 +224,17 @@ export function TradeRow({
           <ScanTag transcribed={r.transcribed} docId={r.doc_id} />
         </span>
       </span>
-      <span className="flex items-center justify-end gap-2 whitespace-nowrap [grid-area:meta]">
-        {subject === "member" ? (
-          <span className="tabular text-[12px] text-muted-foreground sm:hidden">{traded}</span>
-        ) : null}
-        <span className="min-w-8 text-right">
-          <TradeDelay r={r} />
+      {/* The date never truncates: beside "Sell (partial)", a ticker and the
+          amount there was no room for it on a phone's first line. It sits above
+          the delay there, so the asset name and the tags keep their width. */}
+      <span className="flex flex-col items-end justify-end gap-x-2 whitespace-nowrap [grid-area:meta] sm:flex-row sm:items-center">
+        <span className="tabular text-[12px] text-muted-foreground lg:hidden">{traded}</span>
+        <span className="flex items-center gap-2">
+          <span className="min-w-8 text-right">
+            <TradeDelay r={r} />
+          </span>
+          <FilingLink href={r.pdf_url} />
         </span>
-        <FilingLink href={r.pdf_url} />
       </span>
     </li>
   );
