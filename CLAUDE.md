@@ -866,9 +866,18 @@ parser stays faithful to the PDF and the UI flags the row rather than
   repository: it is public, and so is the CI log, which prints counts only
   (never a handle or a post; X's error detail can quote the query, so only
   its status and title are kept). Cost per run: X bills $0.005 a post and
-  $0.01 an author returned (once per UTC day), so ~$0.50 for 40 posts
-  (authors cost more than posts), plus a few cents of Gemini; the run
-  stores its estimate. Insider drafts say they count Form 4 filings of
+  $0.01 an author returned (once per UTC day), so at most $0.20 for 40
+  posts, plus $0.01 per author looked up and a few cents of Gemini; the run
+  stores its estimate. **An author is looked up once in
+  `AUTHOR_KEEP_DAYS` (30)**, since 2026-12-29: a search asks for no
+  `expansions` (they returned every author every day, 63% of the X cost
+  from 2026-12-17 to 27, $2.86 of $4.54), and `GET /2/users` is asked, in
+  one request, only for authors not in `reply-scout/authors.json` whose
+  post could be answered at all (`answerable`: unseen, open to replies,
+  English, recent). Follower counts are therefore up to a month old. A
+  refused lookup keeps the remembered authors' posts; if it leaves nothing
+  to suggest, Telegram says so and the run is not the last run
+  (`readNothing`). Insider drafts say they count Form 4 filings of
   `INSIDER_MIN_FILING_USD` ($50k, `insiders.min_trade_usd`, a test reads
   config.yaml) or more, so no draft reads as if smaller trades did not
   happen. Member matching in `replyDrafts` needs the full name or a title

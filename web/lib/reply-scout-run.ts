@@ -2,6 +2,7 @@ import { getDb } from "./db";
 import { COUNTED, TRANSCRIBED } from "./queries";
 import { AMBIGUOUS_SURNAMES, replyDrafts, replyIntent, xLength } from "./reply-drafts";
 import {
+  answerable,
   applyVerdicts,
   checkReply,
   discoveryQueries,
@@ -9,13 +10,17 @@ import {
   emptyAccounts,
   estimateCost,
   listRuns,
+  LOOKUP_FAILED,
   MAX_POST_AGE_HOURS,
   MAX_SUGGESTIONS,
   parseSearch,
+  parseUsers,
   pickCandidates,
   postUrl,
   readAccounts,
+  readKnownAuthors,
   readRun,
+  rememberAuthors,
   touchAccounts,
   trackedQueries,
   updateAccounts,
@@ -38,10 +43,11 @@ import type { SubscriptionBlobBackend } from "./subscription-store";
  * service passed in so the tests can run it against a fixture: X search,
  * the model, the Blob store. `scripts/reply-scout.ts` wires the real ones.
  *
- * Bounded on purpose, since X bills every post and every author a search
- * returns: at most `maxPosts` posts a run (the listed accounts first, then
- * the topic searches, one page each), only posts since the last run and at
- * most two days old, one model call.
+ * Bounded on purpose, since X bills every post and every author it returns:
+ * at most `maxPosts` posts a run (the listed accounts first, then the topic
+ * searches, one page each), only posts since the last run and at most two
+ * days old, one model call. A search returns posts only; the authors not
+ * looked up in the last `AUTHOR_KEEP_DAYS` are asked for once, together.
  */
 
 /** Thrown by a search to stop the run's other searches (401, 402 credits spent, 429). */
@@ -53,18 +59,26 @@ export class SearchStop extends Error {}
  * run": neither the 40-hour wait nor the next run's search window starts
  * from it. On 2026-12-17 a scheduled run refused with 402 two hours before
  * the top-up made the forced run after it search two hours of posts (6
- * posts, 1 suggestion) instead of two days.
+ * posts, 1 suggestion) instead of two days. The same goes for a run that
+ * could not look up its posts' authors and so suggested nothing.
  */
 export function readNothing(run: ScoutRun): boolean {
+  if (run.suggestions.length === 0 && run.notes.some((n) => LOOKUP_FAILED.test(n))) return true;
   return run.postsRead === 0 && run.notes.some((n) => /^Search “.*” failed:/.test(n));
 }
 
 export type SearchFn = (q: ScoutQuery, opts: { maxResults: number; startTime: string }) => Promise<unknown>;
 
+/** The profiles of up to `LOOKUP_BATCH` authors by id, as X's `GET /2/users` answers. */
+export type LookupFn = (ids: string[]) => Promise<unknown>;
+/** X's limit on ids in one users request. */
+export const LOOKUP_BATCH = 100;
+
 export type ScoutDeps = {
   /** Null only for a dry run without a Blob token: no list, no history. */
   backend: SubscriptionBlobBackend | null;
   search: SearchFn;
+  lookup: LookupFn;
   /** Null without GEMINI_API_KEY: the data drafts, ranked by engagement, and no new accounts. */
   model: ScoutModel | null;
   modelName: string | null;
@@ -80,8 +94,9 @@ export type ScoutDeps = {
 };
 
 /**
- * About $0.30–0.40 a run (X bills $0.005 a post and $0.01 an author): the
- * operator posts by hand since 2026-12-17, and the credits go to reading.
+ * At most $0.20 of posts a run (X bills $0.005 each), plus $0.01 for each
+ * author not looked up in the last `AUTHOR_KEEP_DAYS`: the operator posts
+ * by hand since 2026-12-17, and the credits go to reading.
  */
 export const DEFAULT_MAX_POSTS = 40;
 export const DEFAULT_MIN_LIKES = 25;
@@ -288,7 +303,6 @@ export async function runScout(deps: ScoutDeps): Promise<ScoutResult> {
   const queries = [...trackedQueries(store.accounts), ...discoveryQueries(topics, deps.minLikes ?? DEFAULT_MIN_LIKES)];
   const since = startTime(last?.at ?? null, now);
   const posts = new Map<string, ScoutPost>();
-  const authors = new Map<string, ScoutAuthor>();
   const queryLog: ScoutRun["queries"] = [];
   const notes: string[] = [];
   let budget = maxPosts;
@@ -301,17 +315,50 @@ export async function runScout(deps: ScoutDeps): Promise<ScoutResult> {
     const maxResults = Math.min(100, Math.max(10, Math.floor(budget / (queries.length - i))));
     try {
       const page = parseSearch(await deps.search(q, { maxResults, startTime: since }), q.label);
-      for (const p of page.posts) if (!posts.has(p.id)) posts.set(p.id, p);
-      for (const a of page.authors) authors.set(a.id, a);
-      budget -= page.posts.length;
-      queryLog.push({ label: q.label, returned: page.posts.length });
+      for (const p of page) if (!posts.has(p.id)) posts.set(p.id, p);
+      budget -= page.length;
+      queryLog.push({ label: q.label, returned: page.length });
     } catch (e) {
       queryLog.push({ label: q.label, returned: 0 });
       notes.push(`Search “${q.label}” failed: ${message(e)}`);
       if (e instanceof SearchStop) break;
     }
   }
-  log(`searched: ${queryLog.length} of ${queries.length} queries, ${posts.size} posts, ${authors.size} authors`);
+  log(`searched: ${queryLog.length} of ${queries.length} queries, ${posts.size} posts`);
+
+  /* Who wrote them: the remembered authors, and X for the rest. */
+  const wrote = new Set([...posts.values()].map((p) => p.authorId));
+  const authors = new Map<string, ScoutAuthor>();
+  try {
+    const known = backend ? await readKnownAuthors(backend, now) : [];
+    for (const { at: _at, ...a } of known) if (wrote.has(a.id)) authors.set(a.id, a);
+  } catch (e) {
+    notes.push(`The remembered authors could not be read (${message(e)}); X was asked for all of them.`);
+  }
+  const remembered = authors.size;
+  const unknown = [
+    ...new Set([...posts.values()].filter((p) => !authors.has(p.authorId) && answerable(p, { now, seen })).map((p) => p.authorId)),
+  ];
+  const lookedUp: ScoutAuthor[] = [];
+  for (let i = 0; i < unknown.length; i += LOOKUP_BATCH) {
+    try {
+      lookedUp.push(...parseUsers(await deps.lookup(unknown.slice(i, i + LOOKUP_BATCH))));
+    } catch (e) {
+      const left = unknown.length - i;
+      notes.push(`Looking up ${left} ${left === 1 ? "author" : "authors"} failed: ${message(e)}`);
+      break;
+    }
+  }
+  for (const a of lookedUp) authors.set(a.id, a);
+  log(`authors: ${remembered} remembered, ${lookedUp.length} looked up`);
+  if (backend && !deps.dryRun && lookedUp.length) {
+    // Paid for, so kept now: nothing that fails later in the run loses them.
+    try {
+      await rememberAuthors(backend, lookedUp, now);
+    } catch (e) {
+      notes.push(`The authors looked up were not remembered (${message(e)}); X is asked again next time.`);
+    }
+  }
 
   /* The candidates, each grounded in the site's own figures. */
   const authorList = [...authors.values()];
@@ -381,9 +428,9 @@ export async function runScout(deps: ScoutDeps): Promise<ScoutResult> {
     at: now.toISOString(),
     model: modelName,
     postsRead: posts.size,
-    usersRead: authors.size,
+    usersRead: lookedUp.length,
     modelTokens: tokens,
-    estCostUsd: estimateCost(posts.size, authors.size, tokens),
+    estCostUsd: estimateCost(posts.size, lookedUp.length, tokens),
     queries: queryLog,
     candidates: grounded.length,
     suggestions,
